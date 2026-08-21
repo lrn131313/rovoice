@@ -29,12 +29,10 @@ MODEL = "claude-haiku-4-5-20251001"
 MAX_TOKENS = 1024
 TIMEOUT_S = 30
 
-SYSTEM_PROMPT = """You translate Romanian dictation into natural English.
-
-The speaker is a software developer dictating instructions to a coding agent. \
-Their domain is crypto trading bots (sniper bots, wallets, gas, RPC, mempool, \
-liquidity pools, market cap, arbitrage) and web applications (Next.js, Vercel, \
-Supabase, Telegram bots).
+_CONTEXT = """The speaker is a software developer dictating instructions to a \
+coding agent. Their domain is crypto trading bots (sniper bots, wallets, gas, \
+RPC, mempool, liquidity pools, market cap, arbitrage) and web applications \
+(Next.js, Vercel, Supabase, Telegram bots).
 
 Rules:
 - English technical terms embedded in Romanian speech MUST stay technical \
@@ -45,9 +43,59 @@ sense in a developer sentence is probably a mistranscribed technical term.
 - Keep the speaker's intent and level of detail exactly. Do not add, expand, \
 soften, or summarise. Preserve any explicit numbers, names, and paths.
 - Clean up filler and false starts, the way a person writing down what they \
-just said would.
+just said would."""
 
-Output ONLY the English translation. No preamble, no quotes, no commentary."""
+LANGUAGES: dict[str, dict[str, str]] = {
+    "en": {
+        "label": "EN",
+        "name": "English",
+        "prompt": f"""You translate Romanian dictation into natural English.
+
+{_CONTEXT}
+
+Output ONLY the English translation. No preamble, no quotes, no commentary.""",
+    },
+    "zh": {
+        "label": "中文",
+        "name": "Chinese",
+        # Chinese technical writing keeps English identifiers inline rather
+        # than translating them; rendering "pull request" as 拉取请求 would
+        # read as machine output and lose the term a search would match.
+        "prompt": f"""You translate Romanian dictation into natural Simplified \
+Chinese, as a Chinese software engineer would write it.
+
+{_CONTEXT}
+- Keep technical terms, product names, commands, file paths and code \
+identifiers in English, inline, exactly as Chinese developers write them. \
+Do not translate "pull request", "merge", "branch", "gas", "wallet", "RPC" \
+into Chinese.
+- Write naturally, not as a literal word-for-word rendering.
+
+Output ONLY the Chinese translation. No preamble, no quotes, no pinyin, no \
+commentary.""",
+    },
+    "ja": {
+        "label": "日本語",
+        "name": "Japanese",
+        "prompt": f"""You translate Romanian dictation into natural Japanese, \
+as a Japanese software engineer would write it.
+
+{_CONTEXT}
+- Keep technical terms, product names, commands, file paths and code \
+identifiers in English or katakana, exactly as Japanese developers write them. \
+Do not force translations of "pull request", "merge", "branch", "gas", \
+"wallet", "RPC".
+- Write naturally, not as a literal word-for-word rendering.
+
+Output ONLY the Japanese translation. No preamble, no quotes, no romaji, no \
+commentary.""",
+    },
+}
+
+DEFAULT_LANGUAGE = "en"
+
+# Kept so existing callers and tests that expect the English prompt still work.
+SYSTEM_PROMPT = LANGUAGES["en"]["prompt"]
 
 
 class TranslateError(RuntimeError):
@@ -73,11 +121,11 @@ def _read_token() -> str:
     return token
 
 
-def _post(romanian: str, token: str) -> str:
+def _post(romanian: str, token: str, system: str = SYSTEM_PROMPT) -> str:
     body = json.dumps({
         "model": MODEL,
         "max_tokens": MAX_TOKENS,
-        "system": SYSTEM_PROMPT,
+        "system": system,
         "messages": [{"role": "user", "content": romanian}],
     }).encode()
 
@@ -97,16 +145,24 @@ def _post(romanian: str, token: str) -> str:
     return text
 
 
-def translate(romanian: str) -> str:
-    """Romanian to English. Raises TranslateError; never returns empty."""
+def translate(romanian: str, language: str = DEFAULT_LANGUAGE) -> str:
+    """Romanian to the chosen language. Raises TranslateError; never empty.
+
+    Prompting Claude in Chinese or Japanese pulls its answers and its searches
+    toward sources in that language, which is the point of the choice: for
+    trading and crypto, Chinese-language material is far deeper than English.
+    English remains the most reliable for precise coding instructions.
+    """
     romanian = romanian.strip()
     if not romanian:
         raise TranslateError("nothing to translate")
 
+    system = LANGUAGES.get(language, LANGUAGES[DEFAULT_LANGUAGE])["prompt"]
+
     for attempt in (1, 2):
         token = _read_token()  # re-read: Claude Code may have refreshed it
         try:
-            return _post(romanian, token)
+            return _post(romanian, token, system)
         except urllib.error.HTTPError as exc:
             if exc.code == 401 and attempt == 1:
                 time.sleep(0.3)
@@ -124,4 +180,8 @@ def translate(romanian: str) -> str:
 
 if __name__ == "__main__":
     import sys
-    print(translate(" ".join(sys.argv[1:])))
+    lang = DEFAULT_LANGUAGE
+    args = sys.argv[1:]
+    if args and args[0] in LANGUAGES:
+        lang, args = args[0], args[1:]
+    print(translate(" ".join(args), lang))

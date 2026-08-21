@@ -92,6 +92,30 @@ def _alive(pid: int) -> bool:
     return os.path.exists(f"/proc/{pid}")
 
 
+def in_foreground(pid: int) -> bool:
+    """Whether this process owns its terminal's keyboard.
+
+    A session suspended with Ctrl+Z, or left running in the background, stays
+    alive and stays registered, but cannot receive a single keystroke. Offering
+    it as a paste target is offering something that silently cannot work — and
+    it shows up as a phantom duplicate when a replacement session was started
+    in the same tab.
+
+    Note this is about process groups, not tabs. Each tab has its own pts, and
+    the session in it remains its foreground group even while another tab is
+    on screen, so background tabs are unaffected.
+    """
+    try:
+        with open(f"/proc/{pid}/stat") as fh:
+            # Fields after the "(comm)" field: state, ppid, pgrp, session,
+            # tty_nr, tpgid. comm can contain spaces and brackets, so split
+            # on the last closing parenthesis rather than by whitespace.
+            fields = fh.read().rsplit(") ", 1)[1].split()
+        return int(fields[2]) == int(fields[5])
+    except (OSError, IndexError, ValueError):
+        return True  # unreadable: keep it rather than hide a real session
+
+
 def _ai_title(session_id: str) -> str | None:
     """Last aiTitle recorded in the session transcript, if any.
 
@@ -123,8 +147,14 @@ def _ai_title(session_id: str) -> str | None:
     return None
 
 
-def live_sessions(exclude_pid: int | None = None) -> list[Session]:
-    """Every running interactive Claude Code session, newest first."""
+def live_sessions(exclude_pid: int | None = None,
+                  foreground_only: bool = True) -> list[Session]:
+    """Interactive Claude Code sessions that can actually receive text.
+
+    Suspended sessions are excluded by default: they stay registered after a
+    Ctrl+Z and appear as duplicates of whatever replaced them in the same tab,
+    while being unable to accept a single keystroke.
+    """
     found: list[tuple[int, Session]] = []
     for path in glob.glob(os.path.join(SESSIONS_DIR, "*.json")):
         try:
@@ -136,6 +166,8 @@ def live_sessions(exclude_pid: int | None = None) -> list[Session]:
         if not isinstance(pid, int) or not _alive(pid):
             continue
         if pid == exclude_pid or data.get("kind") != "interactive":
+            continue
+        if foreground_only and not in_foreground(pid):
             continue
 
         session_id = data.get("sessionId", "")

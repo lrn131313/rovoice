@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import subprocess
 import threading
 from datetime import datetime, timezone
@@ -124,6 +125,36 @@ def _load_target() -> dict:
             return json.load(fh)
     except (OSError, json.JSONDecodeError):
         return {}
+
+
+def load_language() -> str:
+    value = _config().get("language", translate.DEFAULT_LANGUAGE)
+    return value if value in translate.LANGUAGES else translate.DEFAULT_LANGUAGE
+
+
+def save_language(code: str) -> None:
+    config = _config()
+    config["language"] = code
+    os.makedirs(os.path.dirname(CONFIG), exist_ok=True)
+    try:
+        with open(CONFIG, "w") as fh:
+            json.dump(config, fh, indent=2)
+    except OSError:
+        pass
+
+
+def close_session(pid: int) -> bool:
+    """Ask a Claude Code session to exit.
+
+    SIGTERM rather than SIGKILL: Claude Code writes its transcript as it goes
+    and shuts down cleanly, so the conversation stays resumable with
+    `claude --resume` in the same folder.
+    """
+    try:
+        os.kill(pid, signal.SIGTERM)
+        return True
+    except (ProcessLookupError, PermissionError, OSError):
+        return False
 
 
 def load_recents() -> list[str]:
@@ -310,6 +341,8 @@ class RoVoice(Gtk.Window):
         self.own_pid = os.getppid()
         self._signature = None
         self._seconds = 0
+        self.language = load_language()
+        self._lang_updating = False
         self._tab_pos: dict[int, tuple[str, int]] = {}
 
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -355,14 +388,41 @@ class RoVoice(Gtk.Window):
         text.pack_start(sub, False, False, 0)
         bar.pack_start(text, True, True, 0)
 
-        flag = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-        flag.set_valign(Gtk.Align.CENTER)
-        for css in ("flag-b", "flag-y", "flag-r"):
-            stripe = Gtk.Box()
-            stripe.get_style_context().add_class(css)
-            flag.pack_start(stripe, False, False, 0)
-        bar.pack_start(flag, False, False, 0)
+        # Output language. Replaces the Romanian flag, which only ever
+        # restated the input language and told the user nothing they could act
+        # on. Prompting Claude in Chinese pulls its answers and searches toward
+        # Chinese sources, which for trading and crypto are far deeper.
+        toggle = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+        toggle.get_style_context().add_class("langtoggle")
+        toggle.set_valign(Gtk.Align.CENTER)
+        self.lang_buttons = {}
+        for code, meta in translate.LANGUAGES.items():
+            button = Gtk.ToggleButton(label=meta["label"])
+            button.get_style_context().add_class("langbtn")
+            button.set_tooltip_text(f"Write the prompt in {meta['name']}")
+            button.set_active(code == self.language)
+            button.connect("toggled", self.on_language_toggled, code)
+            self.lang_buttons[code] = button
+            toggle.pack_start(button, False, False, 0)
+        bar.pack_start(toggle, False, False, 0)
         return bar
+
+    def on_language_toggled(self, button, code: str) -> None:
+        if self._lang_updating:
+            return
+        if not button.get_active():
+            button.set_active(True)  # a segmented control always has a choice
+            return
+        self._lang_updating = True
+        for other, widget in self.lang_buttons.items():
+            if other != code:
+                widget.set_active(False)
+        self._lang_updating = False
+
+        self.language = code
+        save_language(code)
+        if self.model_ready:
+            self.set_ready()
 
     def _build_footer(self) -> Gtk.Widget:
         footer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
@@ -490,7 +550,9 @@ class RoVoice(Gtk.Window):
         row = Gtk.ListBoxRow()
         row.session = session
 
+        outer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         line = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+
         name = Gtk.Label(xalign=0, label=session.display_title)
         name.get_style_context().add_class("session-name")
         name.set_ellipsize(Pango.EllipsizeMode.END)
@@ -508,8 +570,46 @@ class RoVoice(Gtk.Window):
         meta.pack_end(badge, False, False, 0)
         line.pack_start(meta, False, False, 0)
 
-        row.add(line)
+        outer.pack_start(line, True, True, 0)
+
+        close = Gtk.Button(label="×")
+        close.get_style_context().add_class("closebtn")
+        close.set_valign(Gtk.Align.CENTER)
+        close.set_relief(Gtk.ReliefStyle.NONE)
+        close.set_tooltip_text(f"Close {session.display_title}")
+        close.connect("clicked", self.on_close_session, session)
+        outer.pack_end(close, False, False, 0)
+
+        row.add(outer)
         return row
+
+    def on_close_session(self, _button, session) -> None:
+        """Confirm, then end the session. It stays resumable afterwards."""
+        dialog = Gtk.MessageDialog(
+            transient_for=self, modal=True,
+            message_type=Gtk.MessageType.QUESTION,
+            buttons=Gtk.ButtonsType.NONE,
+            text=f"Close “{session.display_title}”?",
+        )
+        dialog.format_secondary_text(
+            f"The session in {session.project} will exit. Its conversation is "
+            f"kept — resume it later with “claude --resume” in that folder."
+        )
+        dialog.add_buttons("Keep it", Gtk.ResponseType.CANCEL,
+                           "Close session", Gtk.ResponseType.OK)
+        dialog.set_default_response(Gtk.ResponseType.CANCEL)
+        response = dialog.run()
+        dialog.destroy()
+        if response != Gtk.ResponseType.OK:
+            return
+
+        if close_session(session.pid):
+            if self.selected is not None and self.selected.pid == session.pid:
+                self.selected = None
+            self.set_status(f"Closed {session.display_title}")
+            GLib.timeout_add(700, self.refresh, True)
+        else:
+            self.set_status("Could not close that session", problem=True)
 
     def on_row_selected(self, _listbox, row) -> None:
         if row is None or getattr(row, "session", None) is None:
@@ -682,7 +782,7 @@ class RoVoice(Gtk.Window):
             GLib.idle_add(self.set_status, "Translating")
 
             try:
-                english = translate.translate(romanian)
+                english = translate.translate(romanian, self.language)
                 text = english
             except translate.TranslateError as exc:
                 # Claude reads Romanian. Delivering the original beats losing
@@ -749,9 +849,11 @@ class RoVoice(Gtk.Window):
             ctx.remove_class(css)
         ctx.add_class("hint")
         target = self.selected.display_title if self.selected else "a session"
+        lang = translate.LANGUAGES[self.language]["name"]
         self.status.set_markup(
-            f"Hold <span weight='bold' color='#eef1f7'>SPACE</span> and speak "
-            f"Romanian  →  {GLib.markup_escape_text(target)}"
+            f"Hold <span weight='bold' color='#eef1f7'>SPACE</span> · Romanian "
+            f"→ {GLib.markup_escape_text(lang)} · "
+            f"{GLib.markup_escape_text(target)}"
         )
 
     def set_recording(self) -> None:

@@ -182,8 +182,59 @@ levelbar.mic.hot block.filled {
   color: #8d97ad;
 }
 
-/* Romanian tricolour, the one flourish in the window */
-.flag-b { background: #002B7F; min-height: 3px; min-width: 14px; }
-.flag-y { background: #FCD116; min-height: 3px; min-width: 14px; }
-.flag-r { background: #CE1126; min-height: 3px; min-width: 14px; }
+/* ---------- output language toggle ---------- */
+
+.langtoggle {
+  border: 1px solid #2e3440;
+  border-radius: 7px;
+  background: #1a1e26;
+  padding: 2px;
+}
+
+button.langbtn {
+  min-height: 20px;
+  min-width: 30px;
+  padding: 1px 8px;
+  margin: 0px 1px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: #79839a;
+  font-size: 11px;
+  font-weight: 700;
+  text-shadow: none;
+  box-shadow: none;
+}
+
+button.langbtn:hover {
+  background: #232833;
+  color: #c4ccdb;
+}
+
+button.langbtn:checked {
+  background: #2f8f5b;
+  color: #ffffff;
+}
+
+/* ---------- close session ---------- */
+
+button.closebtn {
+  min-width: 22px;
+  min-height: 22px;
+  padding: 0px;
+  margin: 0px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: #5c6478;
+  font-size: 15px;
+  font-weight: 700;
+  text-shadow: none;
+  box-shadow: none;
+}
+
+button.closebtn:hover {
+  background: #7a2f2f;
+  color: #ffffff;
+}
 """

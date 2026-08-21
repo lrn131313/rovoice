@@ -138,3 +138,46 @@ class TestHistoryRetention:
             fh.write("not json at all\n")
         _app._prune(7)
         assert len(open(path).read().strip().splitlines()) == 1
+
+
+class TestForegroundFilter:
+    """A suspended session stays registered but cannot receive a keystroke.
+
+    It then shows up as a phantom duplicate of whatever replaced it in the
+    same tab, and offering it as a paste target silently cannot work.
+    """
+
+    def _stat(self, monkeypatch, state, pgrp, tpgid, comm="claude"):
+        import builtins
+        line = f"1234 ({comm}) {state} 1 {pgrp} 1 34818 {tpgid} 0 0"
+        real = builtins.open
+
+        def fake(path, *a, **k):
+            if str(path).endswith("/stat"):
+                import io
+                return io.StringIO(line)
+            return real(path, *a, **k)
+
+        monkeypatch.setattr(builtins, "open", fake)
+
+    def test_foreground_process_is_kept(self, monkeypatch):
+        self._stat(monkeypatch, "S", pgrp=1199742, tpgid=1199742)
+        assert sessions.in_foreground(1199742) is True
+
+    def test_suspended_process_is_excluded(self, monkeypatch):
+        """State T, and a different group owns the terminal."""
+        self._stat(monkeypatch, "T", pgrp=1095897, tpgid=1199742)
+        assert sessions.in_foreground(1095897) is False
+
+    def test_backgrounded_process_is_excluded(self, monkeypatch):
+        self._stat(monkeypatch, "S", pgrp=500, tpgid=600)
+        assert sessions.in_foreground(500) is False
+
+    def test_comm_with_spaces_and_brackets_still_parses(self, monkeypatch):
+        """comm is unquoted and may contain the delimiter itself."""
+        self._stat(monkeypatch, "S", pgrp=7, tpgid=7, comm="odd (name) here")
+        assert sessions.in_foreground(7) is True
+
+    def test_unreadable_stat_keeps_the_session(self):
+        """Never hide a real session because /proc could not be read."""
+        assert sessions.in_foreground(999999999) is True
