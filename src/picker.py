@@ -26,7 +26,7 @@ import threading
 import gi
 
 gi.require_version("Gtk", "3.0")
-from gi.repository import GLib, Gtk, Pango  # noqa: E402
+from gi.repository import Gdk, GLib, Gtk, Pango  # noqa: E402
 
 import history  # noqa: E402
 
@@ -163,7 +163,7 @@ class ConversationPicker(Gtk.Dialog):
         listbox.get_style_context().add_class("sessions")
         listbox.set_selection_mode(Gtk.SelectionMode.SINGLE)
         listbox.connect("row-selected", self._on_row_selected)
-        listbox.connect("row-activated", self._on_row_activated)
+        listbox.connect("button-press-event", self._on_click)
         return listbox
 
     def _scroller(self, child) -> Gtk.ScrolledWindow:
@@ -310,6 +310,9 @@ class ConversationPicker(Gtk.Dialog):
                              xalign=1)
             when.get_style_context().add_class("session-meta")
             line.pack_end(when, False, False, 0)
+            # Selectable, but not activatable: a single click must choose the
+            # row, not act on it and close the dialog.
+            row.set_activatable(False)
         stack.pack_start(line, False, False, 0)
 
         if show_folder:
@@ -413,9 +416,21 @@ class ConversationPicker(Gtk.Dialog):
         self.resume_button.set_sensitive(
             row is not None and getattr(row, "conversation", None) is not None)
 
-    def _on_row_activated(self, _listbox, row) -> None:
-        if getattr(row, "conversation", None) is not None:
+    def _on_click(self, listbox, event) -> bool:
+        """Open on a double click. A single click only selects.
+
+        ListBox rows activate on a *single* click in GTK, so touching a row
+        closed the dialog immediately — before the "Open in" choice could be
+        changed, and while nothing was selected yet, so the response found no
+        conversation and nothing opened at all.
+        """
+        if event.type != Gdk.EventType._2BUTTON_PRESS:
+            return False
+        row = listbox.get_row_at_y(int(event.y))
+        if row is not None and getattr(row, "conversation", None) is not None:
+            listbox.select_row(row)
             self.response(Gtk.ResponseType.OK)
+        return False
 
     def _on_response(self, _dialog, response: int) -> None:
         if response == Gtk.ResponseType.ACCEPT:
