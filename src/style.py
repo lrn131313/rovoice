@@ -260,6 +260,12 @@ entry.convsearch:focus {
   color: #4e5666;
 }
 
+paned > separator {
+  background: #232833;
+  min-height: 1px;
+  margin: 6px 0px;
+}
+
 /* ---------- close session ---------- */
 
 button.closebtn {

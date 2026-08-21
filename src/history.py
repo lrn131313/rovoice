@@ -206,6 +206,25 @@ def group_by_project(convs: list) -> list[Group]:
     return groups
 
 
+def folder_conversations(convs: list, folder: str) -> list:
+    """What to show for a folder someone has browsed to.
+
+    Its own conversations, and when it has none, those from the folders
+    inside it. Without that fallback, browsing to ~/Projects shows an empty
+    pane — measured: it holds no conversations of its own while
+    ~/Projects/CRM/dealership-companion holds 211 — and an empty pane reads
+    as a broken one rather than as "look deeper".
+    """
+    folder = os.path.realpath(folder)
+    exact = [c for c in convs if os.path.realpath(c.cwd) == folder]
+    if exact:
+        return exact
+    # The separator matters: without it /home/lrn/Projects would also claim
+    # /home/lrn/Projects-old.
+    inside = folder.rstrip(os.sep) + os.sep
+    return [c for c in convs if os.path.realpath(c.cwd).startswith(inside)]
+
+
 def relative_time(stamp: float, now: float | None = None) -> str:
     """When a conversation was last written to, as a person would say it."""
     now = time.time() if now is None else now

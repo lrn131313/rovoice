@@ -753,7 +753,8 @@ class RoVoice(Gtk.Window):
     def on_add_tab(self, _button, wid: str) -> None:
         """Resume an earlier conversation here, or start a new one."""
         dialog = picker.ConversationPicker(
-            self, {s.session_id for s in self.sessions}, self._history_cache)
+            self, {s.session_id for s in self.sessions}, self._history_cache,
+            shortcuts=folder_suggestions())
         dialog.run()
         choice = dialog.result
         dialog.destroy()
@@ -764,7 +765,9 @@ class RoVoice(Gtk.Window):
             self._start(wid, folder, resume_id=session_id)
             return
 
-        folder = self._choose_folder()
+        # The Folders view already knows which folder is meant, so only the
+        # All view still needs the separate chooser.
+        folder = choice[1] or self._choose_folder()
         if folder is None:
             return
         self._start(wid, folder)

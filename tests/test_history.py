@@ -221,3 +221,60 @@ class TestCaching:
         history.conversations(root=root, cache=cache)
         os.remove(path)
         assert history.conversations(root=root, cache=cache) == []
+
+
+class TestFolderConversations:
+    """What the folder browser shows for whichever folder is highlighted."""
+
+    def _convs(self, tmp_path):
+        root = str(tmp_path / "projects")
+        parent = str(tmp_path / "Projects")
+        child = os.path.join(parent, "crm")
+        other = str(tmp_path / "Projects-old")
+        for path in (parent, child, other):
+            os.makedirs(path, exist_ok=True)
+        transcript(root, "-p", "p1", parent, title="In the parent", age_s=HOUR)
+        transcript(root, "-c", "c1", child, title="In the child", age_s=2 * HOUR)
+        transcript(root, "-c", "c2", child, title="Also the child", age_s=3 * HOUR)
+        transcript(root, "-o", "o1", other, title="Look-alike", age_s=HOUR)
+        return history.conversations(root=root), parent, child, other
+
+    def test_a_folder_shows_its_own(self, tmp_path):
+        convs, _, child, _ = self._convs(tmp_path)
+        titles = [c.title for c in history.folder_conversations(convs, child)]
+        assert titles == ["In the child", "Also the child"]
+
+    def test_own_conversations_win_over_nested_ones(self, tmp_path):
+        convs, parent, _, _ = self._convs(tmp_path)
+        titles = [c.title for c in history.folder_conversations(convs, parent)]
+        assert titles == ["In the parent"]
+
+    def test_a_folder_with_none_of_its_own_shows_what_is_inside(self, tmp_path):
+        """Browsing to a parent must not look like an empty, broken pane."""
+        convs, parent, _, _ = self._convs(tmp_path)
+        convs = [c for c in convs if c.title != "In the parent"]
+        titles = [c.title for c in history.folder_conversations(convs, parent)]
+        assert titles == ["In the child", "Also the child"]
+
+    def test_a_look_alike_sibling_is_not_swept_in(self, tmp_path):
+        """Projects must not claim Projects-old."""
+        convs, parent, _, _ = self._convs(tmp_path)
+        convs = [c for c in convs if c.title != "In the parent"]
+        titles = [c.title for c in history.folder_conversations(convs, parent)]
+        assert "Look-alike" not in titles
+
+    def test_a_trailing_separator_changes_nothing(self, tmp_path):
+        convs, _, child, _ = self._convs(tmp_path)
+        assert (history.folder_conversations(convs, child + "/")
+                == history.folder_conversations(convs, child))
+
+    def test_an_unrelated_folder_shows_nothing(self, tmp_path):
+        convs, _, _, _ = self._convs(tmp_path)
+        assert history.folder_conversations(convs, str(tmp_path)) != []
+        assert history.folder_conversations(convs, "/usr/share") == []
+
+    def test_order_is_preserved(self, tmp_path):
+        convs, _, child, _ = self._convs(tmp_path)
+        found = history.folder_conversations(convs, child)
+        assert [c.modified for c in found] == sorted(
+            [c.modified for c in found], reverse=True)
