@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Launcher for rovoice. CUDA libraries are dlopen'd from Python, so no
+# LD_LIBRARY_PATH juggling is needed here.
+set -euo pipefail
+ROOT="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+exec "$ROOT/.venv/bin/python" "$ROOT/src/app.py" "$@"

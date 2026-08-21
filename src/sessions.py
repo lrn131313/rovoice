@@ -68,6 +68,7 @@ class Session:
 class Window:
     wid: str
     title: str
+    pid: int = 0
 
     @property
     def clean_title(self) -> str:
@@ -145,17 +146,69 @@ def windows() -> list[Window]:
     """Every window the window manager knows about."""
     try:
         raw = subprocess.run(
-            ["wmctrl", "-l"], capture_output=True, text=True, timeout=5
+            ["wmctrl", "-lp"], capture_output=True, text=True, timeout=5
         ).stdout
     except (OSError, subprocess.SubprocessError):
         return []
 
     out = []
     for line in raw.splitlines():
-        parts = line.split(None, 3)
-        if len(parts) == 4:
-            out.append(Window(wid=parts[0], title=parts[3]))
+        parts = line.split(None, 4)
+        if len(parts) < 4:
+            continue
+        try:
+            pid = int(parts[2])
+        except ValueError:
+            pid = 0
+        out.append(Window(wid=parts[0], title=parts[4] if len(parts) > 4 else "",
+                          pid=pid))
     return out
+
+
+def _ppid(pid: int) -> int | None:
+    try:
+        with open(f"/proc/{pid}/stat") as fh:
+            # comm can contain spaces and parentheses; ppid is the field after
+            # the closing paren and the state character.
+            after = fh.read().rsplit(")", 1)[1].split()
+        return int(after[1])
+    except (OSError, IndexError, ValueError):
+        return None
+
+
+def terminal_pid(session: Session, max_depth: int = 12) -> int | None:
+    """The terminal emulator process hosting this session.
+
+    Walks the parent chain from the claude process. gnome-terminal-server owns
+    every window and tab, so this is what links a session to its windows.
+    """
+    pid = _ppid(session.pid)
+    for _ in range(max_depth):
+        if pid is None or pid <= 1:
+            return None
+        try:
+            comm = open(f"/proc/{pid}/comm").read().strip()
+        except OSError:
+            return None
+        if "terminal" in comm or comm in ("konsole", "kitty", "alacritty",
+                                          "wezterm-gui", "xterm", "ghostty"):
+            return pid
+        pid = _ppid(pid)
+    return None
+
+
+def candidate_windows(session: Session, wins: list[Window] | None = None) -> list[Window]:
+    """Windows that could contain this session, in a background tab or not.
+
+    Restricted to the terminal emulator actually hosting the session. Without
+    this restriction a fallback search would activate unrelated applications
+    and send them tab-switch keystrokes — in a browser that means flipping
+    through the user's tabs.
+    """
+    host = terminal_pid(session)
+    if host is None:
+        return []
+    return [w for w in (wins if wins is not None else windows()) if w.pid == host]
 
 
 def find_window(session: Session, wins: list[Window] | None = None) -> Window | None:
