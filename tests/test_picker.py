@@ -8,6 +8,7 @@ and opened nothing.
 
 import os
 import sys
+import time
 
 import pytest
 
@@ -30,23 +31,40 @@ def conversation(session_id="abc", title="Old work", cwd="/home/lrn"):
                                 modified=0.0)
 
 
-def settle():
-    """Let GTK lay the widgets out.
+def rows_of(listbox):
+    return [r for r in listbox.get_children()
+            if getattr(r, "conversation", None) is not None]
 
-    get_row_at_y maps a click to a row through allocations, and those stay
-    zero until the main loop has run, so a test that never pumps it cannot
-    tell a working double click from a broken one.
+
+def settle(until=None, timeout_s=5.0):
+    """Let GTK lay the widgets out, optionally waiting for a real allocation.
+
+    get_row_at_y maps a click to a row through widget allocations, and those
+    stay zero until the window has been mapped and laid out. Draining the
+    event queue is not enough on its own: with nothing pending the drain
+    returns at once, so a loop that only drains spins through its rounds in
+    microseconds without giving GTK any time at all. That passed alone and
+    failed inside the full suite, where mapping takes longer.
     """
-    while Gtk.events_pending():
-        Gtk.main_iteration()
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        while Gtk.events_pending():
+            Gtk.main_iteration()
+        if until is None or until.get_allocation().height > 1:
+            return
+        time.sleep(0.01)
+    raise AssertionError("GTK never laid the widget out")
 
 
 @pytest.fixture
 def dialog():
     made = picker.ConversationPicker(
         None, set(), {}, windows=[("0x1", "Terminal 1")], current_wid="0x1")
+    # Off the screen: these tests run against a real display, and a modal
+    # dialog flashing over the user's work on every run is its own bug.
+    made.move(-4000, -4000)
     made._loaded([conversation()])
-    settle()
+    settle(until=rows_of(made.all_list)[0])
     yield made
     made.destroy()
     settle()
@@ -55,11 +73,6 @@ def dialog():
 class FakeClick:
     def __init__(self, kind, y=1):
         self.type, self.y = kind, y
-
-
-def rows_of(listbox):
-    return [r for r in listbox.get_children()
-            if getattr(r, "conversation", None) is not None]
 
 
 class TestSingleClick:
