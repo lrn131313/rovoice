@@ -562,12 +562,12 @@ class RoVoice(Gtk.Window):
         for device in found:
             GLib.idle_add(self._mic_probed, device.id, audio.probe(device.id))
 
-    def _mic_probed(self, device_id: str, peak: float) -> bool:
+    def _mic_probed(self, device_id: str, reading) -> bool:
         label = self._mic_status.get(device_id)
         if label is not None:
-            label.set_text("signal" if audio.has_signal(peak) else "silent")
+            label.set_text(reading.state)
             label.get_style_context().add_class(
-                "badge-idle" if audio.has_signal(peak) else "problem")
+                "badge-idle" if reading.usable else "problem")
         return False
 
     def on_mic_chosen(self, _listbox, row) -> None:

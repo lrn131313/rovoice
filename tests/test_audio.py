@@ -84,3 +84,32 @@ class TestSignalFloor:
     def test_a_working_input_has_signal(self):
         """The motherboard input measured 0.0233 at the same moment."""
         assert audio.has_signal(0.0233)
+
+
+class TestReading:
+    """A device PipeWire is holding must not be reported as dead.
+
+    Measured: with the headset working and set as the system input, reading
+    its ALSA card directly returned nothing at all, because PipeWire owned it.
+    The first version called that "silent" and told the user their working
+    microphone was broken.
+    """
+
+    def test_a_busy_device_is_not_called_silent(self):
+        assert audio.Reading(opened=False).state == audio.IN_USE
+
+    def test_a_busy_device_is_still_usable(self):
+        assert audio.Reading(opened=False).usable
+
+    def test_an_open_but_quiet_device_is_silent(self):
+        assert audio.Reading(opened=True, peak=0.0).state == audio.SILENT
+
+    def test_silence_is_the_only_verdict_against_a_device(self):
+        assert not audio.Reading(opened=True, peak=0.0).usable
+
+    def test_an_open_device_with_sound_has_signal(self):
+        assert audio.Reading(opened=True, peak=0.0253).state == audio.SIGNAL
+
+    def test_the_measured_room_noise_counts_as_signal(self):
+        """System default read 0.0050 with the headset working."""
+        assert audio.Reading(opened=True, peak=0.0050).state == audio.SIGNAL

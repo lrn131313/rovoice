@@ -84,12 +84,41 @@ def label_for(device_id: str | None) -> str:
     return device_id
 
 
-def probe(device_id: str | None, seconds: float = PROBE_SECONDS) -> float:
-    """Loudest sample this device produces in a short listen, 0.0 to 1.0.
+SIGNAL = "signal"
+SILENT = "silent"
+IN_USE = "in use"
 
-    Returns 0.0 when the device cannot be opened at all — busy, missing, or
-    refusing the format — which reads the same as silence to the user and
-    needs the same answer: pick a different one.
+
+@dataclass(frozen=True)
+class Reading:
+    """What a short listen found. `peak` is meaningless unless `opened`."""
+    opened: bool
+    peak: float = 0.0
+
+    @property
+    def state(self) -> str:
+        if not self.opened:
+            return IN_USE
+        return SIGNAL if self.peak >= SIGNAL_FLOOR else SILENT
+
+    @property
+    def usable(self) -> bool:
+        """In use is not a verdict against the device — only silence is.
+
+        PipeWire holds the card whenever it is the system input, so reading
+        that card straight from ALSA gets nothing. Reporting that as "silent"
+        told the user their working headset was dead.
+        """
+        return self.state != SILENT
+
+
+def probe(device_id: str | None, seconds: float = PROBE_SECONDS) -> Reading:
+    """Listen briefly and report what came back.
+
+    A device that cannot be opened is reported as in use rather than silent.
+    The two look identical from the sample data — both yield nothing — but
+    they mean opposite things, and calling a busy device silent is what makes
+    the list untrustworthy.
     """
     import numpy as np
 
@@ -98,16 +127,16 @@ def probe(device_id: str | None, seconds: float = PROBE_SECONDS) -> float:
     if device_id and device_id != DEFAULT_ID:
         command += ["-D", device_id]
     try:
-        raw = subprocess.run(command, capture_output=True,
-                             timeout=seconds + 5).stdout
+        done = subprocess.run(command, capture_output=True,
+                              timeout=seconds + 5)
     except (OSError, subprocess.SubprocessError):
-        return 0.0
-    if not raw:
-        return 0.0
-    samples = np.frombuffer(raw, dtype=np.int16)
+        return Reading(opened=False)
+    if done.returncode != 0 or not done.stdout:
+        return Reading(opened=False)
+    samples = np.frombuffer(done.stdout, dtype=np.int16)
     if samples.size == 0:
-        return 0.0
-    return float(np.abs(samples).max()) / 32768.0
+        return Reading(opened=False)
+    return Reading(opened=True, peak=float(np.abs(samples).max()) / 32768.0)
 
 
 def has_signal(peak: float) -> bool:
