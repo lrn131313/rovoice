@@ -1,0 +1,213 @@
+"""Deliver text into a specific Claude Code session's prompt, unsent.
+
+Three facts drive the implementation, all established by testing on this
+machine rather than assumed:
+
+1. VTE ignores synthetic events addressed to an unfocused window
+   (`xdotool --window`), so the target must genuinely hold focus.
+2. Terminal shortcuts are user-configurable and this user has changed them —
+   paste is Ctrl+V, not the GNOME default Ctrl+Shift+V. Bindings are read from
+   gsettings at runtime; hardcoding defaults silently does nothing.
+3. Tab switching via Ctrl+Page_Down works, and the window title follows the
+   active tab. That is what makes background tabs reachable.
+
+Every keystroke is preceded by a focus check. An unverified keystroke lands in
+whatever window happens to be in front, which during development meant firing
+commands into an unrelated terminal.
+
+Nothing here presses Enter.
+"""
+
+from __future__ import annotations
+
+import re
+import subprocess
+import threading
+import time
+
+KEYBIND_SCHEMA = (
+    "org.gnome.Terminal.Legacy.Keybindings:"
+    "/org/gnome/terminal/legacy/keybindings/"
+)
+ACTIVATE_TIMEOUT_S = 2.0
+CLIPBOARD_RESTORE_DELAY_S = 1.5
+MAX_TABS = 12
+
+_ACCEL_MODS = {
+    "primary": "ctrl", "control": "ctrl", "ctrl": "ctrl",
+    "shift": "shift", "alt": "alt", "super": "super", "meta": "alt",
+}
+
+
+class InjectError(RuntimeError):
+    """Text could not be delivered. Never raised once a paste has happened."""
+
+
+def _run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=10, **kw)
+
+
+def accel_to_xdotool(accel: str) -> str | None:
+    """Convert a GTK accelerator ('<Primary>v') to xdotool syntax ('ctrl+v')."""
+    if not accel or accel == "disabled":
+        return None
+    mods = [_ACCEL_MODS[m.lower()] for m in re.findall(r"<([^>]+)>", accel)
+            if m.lower() in _ACCEL_MODS]
+    key = re.sub(r"<[^>]+>", "", accel).strip()
+    if not key:
+        return None
+    if len(key) == 1:
+        key = key.lower()
+    return "+".join([*dict.fromkeys(mods), key])
+
+
+def terminal_bindings() -> dict[str, str]:
+    """The user's configured terminal shortcuts, in xdotool syntax."""
+    defaults = {"paste": "ctrl+shift+v", "next-tab": "ctrl+Page_Down"}
+    try:
+        raw = _run(["gsettings", "list-recursively", KEYBIND_SCHEMA]).stdout
+    except (OSError, subprocess.SubprocessError):
+        return defaults
+
+    out = dict(defaults)
+    for line in raw.splitlines():
+        parts = line.split(None, 2)
+        if len(parts) != 3:
+            continue
+        action, accel = parts[1], parts[2].strip().strip("'")
+        if action in ("paste", "next-tab"):
+            converted = accel_to_xdotool(accel)
+            if converted:
+                out[action] = converted
+    return out
+
+
+def _wid_int(wid: str) -> int:
+    return int(wid, 16) if wid.startswith("0x") else int(wid)
+
+
+def _active() -> int | None:
+    try:
+        out = _run(["xdotool", "getactivewindow"]).stdout.strip()
+        return int(out) if out else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
+def window_title(wid: str) -> str:
+    try:
+        return _run(["xdotool", "getwindowname", str(_wid_int(wid))]).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def _clipboard_get() -> str | None:
+    try:
+        proc = _run(["xclip", "-selection", "clipboard", "-o"])
+        return proc.stdout if proc.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def _clipboard_set(text: str) -> None:
+    try:
+        subprocess.run(["xclip", "-selection", "clipboard", "-i"],
+                       input=text, text=True, timeout=10, check=True)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise InjectError(f"could not write to clipboard: {exc}") from exc
+
+
+def _restore_clipboard_later(previous: str | None) -> None:
+    """Hand the clipboard back once the paste has been consumed."""
+    if previous is None:
+        return
+
+    def restore():
+        time.sleep(CLIPBOARD_RESTORE_DELAY_S)
+        try:
+            _clipboard_set(previous)
+        except InjectError:
+            pass
+
+    threading.Thread(target=restore, daemon=True).start()
+
+
+def activate(wid: str) -> bool:
+    """Focus a window and confirm it took. False means: send no keystrokes."""
+    target = _wid_int(wid)
+    try:
+        _run(["xdotool", "windowactivate", "--sync", str(target)])
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+    deadline = time.time() + ACTIVATE_TIMEOUT_S
+    while time.time() < deadline:
+        if _active() == target:
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def _send(keys: str, wid: str) -> None:
+    """Send a keystroke, but only while the intended window still has focus."""
+    if _active() != _wid_int(wid):
+        raise InjectError("focus left the target window — keystroke withheld")
+    _run(["xdotool", "key", "--clearmodifiers", keys])
+
+
+def bring_tab_to_front(wid: str, wanted: list[str], bindings=None) -> bool:
+    """Cycle tabs until one of `wanted` titles is showing.
+
+    Returns to wherever it started if no tab matches, so a failed search does
+    not leave the user's terminal on a different tab than they left it.
+    """
+    bindings = bindings or terminal_bindings()
+    next_tab = bindings["next-tab"]
+
+    if window_title(wid) in wanted:
+        return True
+
+    start = window_title(wid)
+    for _ in range(MAX_TABS):
+        _send(next_tab, wid)
+        time.sleep(0.18)
+        current = window_title(wid)
+        if current in wanted:
+            return True
+        if current == start:
+            break
+    return False
+
+
+def paste(text: str, wid: str, expect_titles: list[str] | None = None) -> None:
+    """Paste text into a session's prompt. Raises InjectError if it cannot.
+
+    `expect_titles` names the titles the target session may display. When
+    given, the correct tab is brought to the front first and the title is
+    re-checked immediately before pasting — so text never lands in a session
+    the user did not choose.
+    """
+    if not text.strip():
+        raise InjectError("refusing to paste empty text")
+
+    bindings = terminal_bindings()
+
+    if not activate(wid):
+        raise InjectError(f"could not focus window {wid} — no keystrokes sent")
+
+    if expect_titles:
+        if not bring_tab_to_front(wid, expect_titles, bindings):
+            raise InjectError(
+                "target session is not in any tab of this window — nothing pasted"
+            )
+        if window_title(wid) not in expect_titles:
+            raise InjectError("target session moved out of view — nothing pasted")
+
+    previous = _clipboard_get()
+    _clipboard_set(text)
+    try:
+        _send(bindings["paste"], wid)
+    except InjectError:
+        _restore_clipboard_later(previous)
+        raise
+    _restore_clipboard_later(previous)
