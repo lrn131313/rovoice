@@ -183,6 +183,30 @@ def clean_environment(env: dict | None = None) -> dict:
     return {k: v for k, v in source.items() if not k.upper().startswith("CLAUDE")}
 
 
+def terminal_command(folder: str, resume_id: str | None = None,
+                     new_window: bool = False) -> list[str]:
+    """How to launch a Claude Code terminal.
+
+    The gnome-terminal command line, never its D-Bus interface: driving that
+    (Factory0/Exec/new-terminal) crashed gnome-terminal-server during
+    development, and one process owns every window, so every session died with
+    it.
+
+    --tab attaches to whichever window is in front, so it is left off when a
+    window of its own is wanted.
+    """
+    claude = ["claude", "--dangerously-skip-permissions"]
+    if resume_id:
+        # -r takes the session id directly, so the tab arrives on the old
+        # conversation instead of Claude Code's own picker.
+        claude += ["-r", resume_id]
+    launch = ["gnome-terminal"]
+    if not new_window:
+        launch.append("--tab")
+    launch.append(f"--working-directory={folder}")
+    return launch + ["--"] + claude
+
+
 def newly_arrived(live: list, folder: str, known_pids: set,
                   session_id: str | None = None) -> object | None:
     """The session that has appeared since the snapshot, if any.
@@ -444,6 +468,7 @@ class RoVoice(Gtk.Window):
         self.sessions = []
         self._await_session = None
         self._history_cache: dict = {}
+        self._window_labels: dict[str, str] = {}
         self.refresh(force=True)
         GLib.timeout_add(REFRESH_MS, self.refresh)
         GLib.timeout_add(METER_MS, self._tick_meter)
@@ -725,6 +750,7 @@ class RoVoice(Gtk.Window):
 
         target_row = None
         numbered = [g for g in groups if g[1]]
+        self._window_labels = {}
         for title, wid, members in groups:
             # A window is titled after whichever tab is in front, so using it
             # as the group label repeats a row below and reads as if the
@@ -733,6 +759,7 @@ class RoVoice(Gtk.Window):
             if wid:
                 index = numbered.index((title, wid, members)) + 1
                 heading = f"Terminal {index}" if len(numbered) > 1 else "Terminal"
+                self._window_labels[wid] = heading
             else:
                 heading = title
             self.listbox.add(self._group_heading(heading, wid, len(members)))
@@ -858,25 +885,28 @@ class RoVoice(Gtk.Window):
         """Resume an earlier conversation here, or start a new one."""
         dialog = picker.ConversationPicker(
             self, {s.session_id for s in self.sessions}, self._history_cache,
-            shortcuts=folder_suggestions())
+            shortcuts=folder_suggestions(),
+            windows=list(self._window_labels.items()), current_wid=wid)
         dialog.run()
         choice = dialog.result
         dialog.destroy()
         if choice is None:
             return
         if choice[0] == picker.RESUME:
-            _, folder, session_id = choice
-            self._start(wid, folder, resume_id=session_id)
+            _, folder, session_id, target = choice
+            self._start(target, folder, resume_id=session_id)
             return
 
         # The Folders view already knows which folder is meant, so only the
         # All view still needs the separate chooser.
-        folder = choice[1] or self._choose_folder()
+        _, folder, target = choice
+        folder = folder or self._choose_folder()
         if folder is None:
             return
-        self._start(wid, folder)
+        self._start(target, folder)
 
-    def _start(self, wid: str, folder: str, resume_id: str | None = None) -> None:
+    def _start(self, wid: str | None, folder: str,
+               resume_id: str | None = None) -> None:
         remember_folder(folder)
         # Answer the trust prompt ahead of time, otherwise the new tab stops
         # at a question instead of arriving ready to dictate into.
@@ -931,7 +961,7 @@ class RoVoice(Gtk.Window):
         dialog.destroy()
         return chosen
 
-    def _add_tab_worker(self, wid: str, folder: str,
+    def _add_tab_worker(self, wid: str | None, folder: str,
                         resume_id: str | None = None) -> None:
         """Open a Claude Code tab in a terminal, then hand focus back.
 
@@ -947,19 +977,14 @@ class RoVoice(Gtk.Window):
         mine = self.get_window().get_xid() if self.get_window() else None
         try:
             # --tab attaches to the active window, so the target must be in
-            # front for the moment the tab is created.
-            if not inject.activate(wid):
+            # front for the moment the tab is created. A window of its own
+            # needs no target and nothing brought forward.
+            if wid is not None and not inject.activate(wid):
                 GLib.idle_add(self.set_status,
                               "Could not reach that terminal", True)
                 return
-            command = ["claude", "--dangerously-skip-permissions"]
-            if resume_id:
-                # -r takes the session id directly, so the tab arrives on the
-                # old conversation instead of Claude Code's own picker.
-                command += ["-r", resume_id]
             subprocess.Popen(
-                ["gnome-terminal", "--tab",
-                 f"--working-directory={folder}", "--", *command],
+                terminal_command(folder, resume_id, new_window=wid is None),
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 env=clean_environment(),
             )

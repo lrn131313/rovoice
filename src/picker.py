@@ -33,6 +33,8 @@ import history  # noqa: E402
 NEW = "new"
 RESUME = "resume"
 
+NEW_WINDOW = "__new_window__"
+
 ALL_VIEW = "all"
 FOLDER_VIEW = "folders"
 
@@ -40,13 +42,16 @@ FOLDER_VIEW = "folders"
 class ConversationPicker(Gtk.Dialog):
     """Every past conversation, by recency or by folder.
 
-    On close, `result` is None, ("new", folder_or_None), or
-    ("resume", cwd, session_id).
+    On close, `result` is None, ("new", folder_or_None, wid_or_None), or
+    ("resume", cwd, session_id, wid_or_None). A wid of None means the session
+    should open in a terminal window of its own.
     """
 
     def __init__(self, parent, live_ids: set[str], cache: dict,
                  shortcuts: list[str] | None = None,
-                 start_folder: str | None = None):
+                 start_folder: str | None = None,
+                 windows: list[tuple[str, str]] | None = None,
+                 current_wid: str | None = None):
         super().__init__(title="Conversations", transient_for=parent,
                          modal=True)
         self.set_default_size(600, 640)
@@ -71,12 +76,23 @@ class ConversationPicker(Gtk.Dialog):
                              FOLDER_VIEW)
         box.pack_start(self.stack, True, True, 0)
 
+        foot = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        foot.set_margin_start(14)
+        foot.set_margin_end(14)
+        foot.set_margin_top(8)
+        foot.set_margin_bottom(4)
+
         self.status = Gtk.Label(label="Reading conversations...", xalign=0)
         self.status.get_style_context().add_class("session-meta")
-        self.status.set_margin_start(14)
-        self.status.set_margin_top(8)
-        self.status.set_margin_bottom(4)
-        box.pack_start(self.status, False, False, 0)
+        self.status.set_ellipsize(Pango.EllipsizeMode.END)
+        foot.pack_start(self.status, True, True, 0)
+
+        where = Gtk.Label(label="Open in", xalign=1)
+        where.get_style_context().add_class("session-meta")
+        foot.pack_start(where, False, False, 0)
+        foot.pack_start(self._build_targets(windows, current_wid),
+                        False, False, 0)
+        box.pack_start(foot, False, False, 0)
 
         self.add_button("Cancel", Gtk.ResponseType.CANCEL)
         self.new_button = self.add_button("New session...",
@@ -118,6 +134,29 @@ class ConversationPicker(Gtk.Dialog):
         # hidden in the folder view instead of sliding to the left.
         bar.pack_end(toggle, False, False, 0)
         return bar
+
+    def _build_targets(self, windows, current_wid) -> Gtk.Widget:
+        """Which terminal the session should open in.
+
+        A window of its own is the last entry rather than the first: attaching
+        to a terminal that is already open is the ordinary case, and it is
+        also the only one that keeps related sessions together in one window.
+        """
+        self.targets = Gtk.ComboBoxText()
+        self.targets.get_style_context().add_class("targets")
+        for wid, label in windows or []:
+            self.targets.append(wid, label)
+        self.targets.append(NEW_WINDOW, "New window")
+        if current_wid and any(w == current_wid for w, _ in windows or []):
+            self.targets.set_active_id(current_wid)
+        else:
+            self.targets.set_active(0)
+        return self.targets
+
+    def _target(self) -> str | None:
+        """The chosen window id, or None to open a window of its own."""
+        chosen = self.targets.get_active_id()
+        return None if chosen in (None, NEW_WINDOW) else chosen
 
     def _list(self) -> Gtk.ListBox:
         listbox = Gtk.ListBox()
@@ -380,11 +419,12 @@ class ConversationPicker(Gtk.Dialog):
 
     def _on_response(self, _dialog, response: int) -> None:
         if response == Gtk.ResponseType.ACCEPT:
-            self.result = (NEW, self._chosen_folder())
+            self.result = (NEW, self._chosen_folder(), self._target())
             return
         if response != Gtk.ResponseType.OK:
             return
         row = self._active_list().get_selected_row()
         conversation = getattr(row, "conversation", None) if row else None
         if conversation is not None:
-            self.result = (RESUME, conversation.cwd, conversation.session_id)
+            self.result = (RESUME, conversation.cwd, conversation.session_id,
+                           self._target())

@@ -186,3 +186,35 @@ class TestResumedSessionIsIdentifiedById:
         live = [self._s(1, "wanted")]
         assert app.newly_arrived(live, "/home/lrn", {1},
                                  session_id="wanted") is None
+
+
+class TestTerminalCommand:
+    """How a session is launched, including into a window of its own."""
+
+    def test_attaches_as_a_tab_by_default(self):
+        assert "--tab" in app.terminal_command("/home/lrn")
+
+    def test_a_window_of_its_own_leaves_out_the_tab_flag(self):
+        """--tab attaches to whichever window is in front."""
+        assert "--tab" not in app.terminal_command("/home/lrn", new_window=True)
+
+    def test_carries_the_folder(self):
+        assert ("--working-directory=/home/lrn"
+                in app.terminal_command("/home/lrn"))
+
+    def test_resume_passes_the_session_id_to_claude(self):
+        command = app.terminal_command("/home/lrn", resume_id="abc")
+        assert command[command.index("-r") + 1] == "abc"
+
+    def test_resume_flags_come_after_the_separator(self):
+        """Everything past -- belongs to claude, not to the terminal."""
+        command = app.terminal_command("/home/lrn", resume_id="abc")
+        assert command.index("--") < command.index("-r")
+
+    def test_a_new_session_carries_no_resume_flag(self):
+        assert "-r" not in app.terminal_command("/home/lrn")
+
+    def test_a_new_window_can_also_resume(self):
+        command = app.terminal_command("/home/lrn", resume_id="abc",
+                                       new_window=True)
+        assert "--tab" not in command and "abc" in command
