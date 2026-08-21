@@ -28,6 +28,7 @@ gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, GLib, Gtk, Pango  # noqa: E402
 
 import inject  # noqa: E402
+import picker  # noqa: E402
 import sessions  # noqa: E402
 import stt  # noqa: E402
 import terminals  # noqa: E402
@@ -162,16 +163,22 @@ def clean_environment(env: dict | None = None) -> dict:
     return {k: v for k, v in source.items() if not k.upper().startswith("CLAUDE")}
 
 
-def newly_arrived(live: list, folder: str, known_pids: set) -> object | None:
-    """The session that has appeared in `folder` since the snapshot, if any.
+def newly_arrived(live: list, folder: str, known_pids: set,
+                  session_id: str | None = None) -> object | None:
+    """The session that has appeared since the snapshot, if any.
 
-    Matched on the working directory as well as the pid, so pressing + twice
-    in a row cannot select the wrong one. Sessions arrive newest first, which
-    is the right answer when a folder somehow gains two at once.
+    A resumed conversation keeps its session id — verified against a real
+    resume — so that identifies it exactly. A new one has no id to expect and
+    is matched on its working directory instead, which is why the pid snapshot
+    is needed: it tells a new session apart from those already in that folder.
     """
     target = os.path.realpath(folder)
     for session in live:
         if session.pid in known_pids:
+            continue
+        if session_id is not None:
+            if session.session_id == session_id:
+                return session
             continue
         try:
             if os.path.realpath(session.cwd) == target:
@@ -416,6 +423,7 @@ class RoVoice(Gtk.Window):
         self._scanning = False
         self.sessions = []
         self._await_session = None
+        self._history_cache: dict = {}
         self.refresh(force=True)
         GLib.timeout_add(REFRESH_MS, self.refresh)
         GLib.timeout_add(METER_MS, self._tick_meter)
@@ -603,8 +611,8 @@ class RoVoice(Gtk.Window):
 
         keep = self.selected.pid if self.selected else _load_target().get("pid")
         if self._await_session:
-            folder, known = self._await_session
-            arrived = newly_arrived(live, folder, known)
+            folder, known, expect = self._await_session
+            arrived = newly_arrived(live, folder, known, expect)
             if arrived is not None:
                 keep = arrived.pid
                 self._await_session = None
@@ -743,23 +751,40 @@ class RoVoice(Gtk.Window):
     # ------------------------------------------------------------ new tab
 
     def on_add_tab(self, _button, wid: str) -> None:
-        """Pick a folder, then start a Claude Code session there in a new tab."""
+        """Resume an earlier conversation here, or start a new one."""
+        dialog = picker.ConversationPicker(
+            self, {s.session_id for s in self.sessions}, self._history_cache)
+        dialog.run()
+        choice = dialog.result
+        dialog.destroy()
+        if choice is None:
+            return
+        if choice[0] == picker.RESUME:
+            _, folder, session_id = choice
+            self._start(wid, folder, resume_id=session_id)
+            return
+
         folder = self._choose_folder()
         if folder is None:
             return
+        self._start(wid, folder)
+
+    def _start(self, wid: str, folder: str, resume_id: str | None = None) -> None:
         remember_folder(folder)
         # Answer the trust prompt ahead of time, otherwise the new tab stops
         # at a question instead of arriving ready to dictate into.
         trust_folder(folder)
-        self.set_status(f"Starting Claude Code in {os.path.basename(folder)}")
+        self.set_status(
+            f"{'Resuming' if resume_id else 'Starting'} Claude Code in "
+            f"{os.path.basename(folder) or folder}")
         # A session started deliberately is the one the user means to talk to,
         # so hand it the selection as soon as it registers. Snapshot the pids
         # first: that is what tells the new session apart from the ones that
         # were already there.
-        self._await_session = (folder, {s.pid for s in self.sessions})
+        self._await_session = (folder, {s.pid for s in self.sessions}, resume_id)
         GLib.timeout_add(30000, self._give_up_waiting, folder)
-        threading.Thread(target=self._add_tab_worker, args=(wid, folder),
-                         daemon=True).start()
+        threading.Thread(target=self._add_tab_worker,
+                         args=(wid, folder, resume_id), daemon=True).start()
 
     def _give_up_waiting(self, folder: str) -> bool:
         """Stop expecting a session that never registered.
@@ -799,7 +824,8 @@ class RoVoice(Gtk.Window):
         dialog.destroy()
         return chosen
 
-    def _add_tab_worker(self, wid: str, folder: str) -> None:
+    def _add_tab_worker(self, wid: str, folder: str,
+                        resume_id: str | None = None) -> None:
         """Open a Claude Code tab in a terminal, then hand focus back.
 
         Uses the gnome-terminal command line, not its D-Bus interface. Driving
@@ -819,16 +845,22 @@ class RoVoice(Gtk.Window):
                 GLib.idle_add(self.set_status,
                               "Could not reach that terminal", True)
                 return
+            command = ["claude", "--dangerously-skip-permissions"]
+            if resume_id:
+                # -r takes the session id directly, so the tab arrives on the
+                # old conversation instead of Claude Code's own picker.
+                command += ["-r", resume_id]
             subprocess.Popen(
                 ["gnome-terminal", "--tab",
-                 f"--working-directory={folder}",
-                 "--", "claude", "--dangerously-skip-permissions"],
+                 f"--working-directory={folder}", "--", *command],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 env=clean_environment(),
             )
             GLib.timeout_add(1500, self._return_focus, mine)
-            GLib.idle_add(self.set_status,
-                          f"Claude Code starting in {os.path.basename(folder)}")
+            GLib.idle_add(
+                self.set_status,
+                f"Claude Code {'resuming' if resume_id else 'starting'} in "
+                f"{os.path.basename(folder) or folder}")
         except OSError as exc:
             GLib.idle_add(self.set_status, f"Could not open a tab: {exc}", True)
             GLib.idle_add(self._give_up_waiting, folder)

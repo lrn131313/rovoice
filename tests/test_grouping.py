@@ -162,3 +162,27 @@ class TestNewlyArrived:
         live = [sess(3, "second", cwd="/home/lrn/Desktop"),
                 sess(2, "first", cwd="/home/lrn/Desktop")]
         assert app.newly_arrived(live, "/home/lrn/Desktop", {1, 2}).pid == 3
+
+
+class TestResumedSessionIsIdentifiedById:
+    """A resumed conversation keeps its session id — verified on a real resume."""
+
+    def _s(self, pid, sid, cwd="/home/lrn"):
+        return Session(pid=pid, session_id=sid, name=f"n{pid}", cwd=cwd,
+                       status="idle", ai_title=None, name_source="derived")
+
+    def test_matches_the_resumed_conversation_exactly(self):
+        live = [self._s(3, "wanted"), self._s(2, "other")]
+        assert app.newly_arrived(live, "/home/lrn", {1},
+                                 session_id="wanted").pid == 3
+
+    def test_ignores_an_unrelated_new_session_in_the_same_folder(self):
+        """Starting something else meanwhile must not steal the selection."""
+        live = [self._s(2, "unrelated")]
+        assert app.newly_arrived(live, "/home/lrn", {1},
+                                 session_id="wanted") is None
+
+    def test_a_session_already_running_is_not_reclaimed(self):
+        live = [self._s(1, "wanted")]
+        assert app.newly_arrived(live, "/home/lrn", {1},
+                                 session_id="wanted") is None

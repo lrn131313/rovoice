@@ -233,6 +233,33 @@ button.syncbtn:hover {
   color: #eef1f7;
 }
 
+/* ---------- conversation picker ---------- */
+
+.dimmed {
+  color: #5c6478;
+}
+
+entry.convsearch {
+  background: #1a1e26;
+  color: #dfe4ee;
+  border: 1px solid #2e3440;
+  border-radius: 8px;
+  padding: 6px 8px;
+  caret-color: #dfe4ee;
+}
+
+entry.convsearch:focus {
+  border-color: #3f7d5c;
+  /* the stock theme paints an accent-coloured focus ring that clashes */
+  box-shadow: none;
+  outline: none;
+}
+
+.group-path {
+  font-size: 10px;
+  color: #4e5666;
+}
+
 /* ---------- close session ---------- */
 
 button.closebtn {
