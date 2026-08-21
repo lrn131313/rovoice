@@ -181,3 +181,33 @@ class TestForegroundFilter:
     def test_unreadable_stat_keeps_the_session(self):
         """Never hide a real session because /proc could not be read."""
         assert sessions.in_foreground(999999999) is True
+
+
+class TestPlaceholderTitle:
+    """A session with no conversation yet shows "Claude Code" on its tab.
+
+    Measured, not assumed: a tab opened in a fresh folder still read
+    "Claude Code" 16s in while the registry called the session lrn-37. Without
+    this the session matched no tab, showed up under "Not located", and could
+    not be dictated into.
+    """
+
+    def _s(self, name="lrn-37", ai=None, source="derived"):
+        return sessions.Session(pid=1, session_id="s1", name=name,
+                                cwd="/home/lrn", status="idle",
+                                ai_title=ai, name_source=source)
+
+    def test_untitled_session_answers_to_the_placeholder(self):
+        assert sessions.PLACEHOLDER_TITLE in self._s().titles
+
+    def test_real_title_is_still_preferred_over_the_placeholder(self):
+        titles = self._s().titles
+        assert titles[0] == "lrn-37"
+
+    def test_session_with_a_conversation_does_not_claim_it(self):
+        assert sessions.PLACEHOLDER_TITLE not in self._s(ai="Ubuntu ISO").titles
+
+    def test_user_named_session_does_not_claim_it(self):
+        """A named session is titled with that name immediately."""
+        assert sessions.PLACEHOLDER_TITLE not in self._s(
+            name="dev server", source=None).titles

@@ -27,6 +27,13 @@ PROJECTS_DIR = os.path.expanduser("~/.claude/projects")
 _GLYPHS = "◑◐◒◓●○✳✻✽*·⏳✓✔⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 _GLYPH_RE = re.compile(rf"^[{_GLYPHS}\s]+")
 
+# Until a session has a name of its own or a conversation to derive one from,
+# Claude Code titles its tab with this instead. Measured: a tab opened in a
+# fresh folder still read "Claude Code" 16 seconds later, while the registry
+# already called the session lrn-37 — so a brand new session matched no tab at
+# all and landed in "Not located", unreachable for dictation.
+PLACEHOLDER_TITLE = "Claude Code"
+
 
 def strip_glyph(title: str) -> str:
     return _GLYPH_RE.sub("", title).strip()
@@ -65,12 +72,25 @@ class Session:
         return self.ai_title or self.name
 
     @property
+    def untitled(self) -> bool:
+        """No name of its own and no conversation yet to derive one from.
+
+        Such a session shows PLACEHOLDER_TITLE on its tab. A session the user
+        named is titled with that name straight away, so this deliberately
+        excludes it: letting a named session answer to the placeholder would
+        let it claim an unrelated new tab.
+        """
+        return not self.ai_title and self.name_source == "derived"
+
+    @property
     def titles(self) -> list[str]:
         """Titles this session may be displaying, most likely first."""
         out = [self.display_title]
         for extra in (self.ai_title, self.name):
             if extra and extra not in out:
                 out.append(extra)
+        if self.untitled:
+            out.append(PLACEHOLDER_TITLE)
         return [t for t in out if t]
 
     def label(self) -> str:

@@ -143,6 +143,25 @@ def save_language(code: str) -> None:
         pass
 
 
+def clean_environment(env: dict | None = None) -> dict:
+    """Environment for a new terminal, with Claude Code's markers removed.
+
+    If this app was itself started from inside a Claude Code session it
+    inherits that session's variables, and passes them to any terminal it
+    spawns. Claude Code then sees CLAUDE_CODE_CHILD_SESSION and starts in
+    child-session mode: transcript saving off, and no entry in
+    ~/.claude/sessions, so the new session never appears in this list and
+    cannot be dictated into.
+
+    Stripping the whole CLAUDE* family is deliberate — CLAUDECODE,
+    CLAUDE_CODE_SESSION_ID, CLAUDE_CODE_MESSAGING_SOCKET and the rest all
+    describe the parent session, and none of them should survive into an
+    unrelated one.
+    """
+    source = os.environ if env is None else env
+    return {k: v for k, v in source.items() if not k.upper().startswith("CLAUDE")}
+
+
 def close_session(pid: int) -> bool:
     """Ask a Claude Code session to exit.
 
@@ -259,6 +278,10 @@ def _title_pool(live: list) -> dict[str, list]:
     for session in live:
         for title in session.titles:
             pool.setdefault(title, []).append(session)
+    # Sessions arrive newest first, but tabs are appended left to right, so the
+    # oldest untitled session sits in the leftmost placeholder tab.
+    if sessions.PLACEHOLDER_TITLE in pool:
+        pool[sessions.PLACEHOLDER_TITLE].reverse()
     return pool
 
 
@@ -371,6 +394,7 @@ class RoVoice(Gtk.Window):
 
         self.set_status("Loading speech model")
         threading.Thread(target=self._load_model, daemon=True).start()
+        self._scanning = False
         self.refresh(force=True)
         GLib.timeout_add(REFRESH_MS, self.refresh)
         GLib.timeout_add(METER_MS, self._tick_meter)
@@ -399,13 +423,41 @@ class RoVoice(Gtk.Window):
         for code, meta in translate.LANGUAGES.items():
             button = Gtk.ToggleButton(label=meta["label"])
             button.get_style_context().add_class("langbtn")
-            button.set_tooltip_text(f"Write the prompt in {meta['name']}")
+            # Native-script labels (中文 / 日本語) were not recognisable at a
+            # glance; two-letter codes plus a tooltip are.
+            button.set_tooltip_text(
+                f"Write the prompt in {meta['name']} "
+                f"— you still speak Romanian")
             button.set_active(code == self.language)
             button.connect("toggled", self.on_language_toggled, code)
             self.lang_buttons[code] = button
             toggle.pack_start(button, False, False, 0)
         bar.pack_start(toggle, False, False, 0)
+
+        sync = Gtk.Button()
+        sync.set_image(Gtk.Image.new_from_icon_name(
+            "view-refresh-symbolic", Gtk.IconSize.SMALL_TOOLBAR))
+        sync.get_style_context().add_class("syncbtn")
+        sync.set_valign(Gtk.Align.CENTER)
+        sync.set_relief(Gtk.ReliefStyle.NONE)
+        sync.set_tooltip_text(
+            "Re-read terminals and sessions now "
+            "(the list also refreshes on its own every 2 seconds)")
+        sync.connect("clicked", self.on_sync)
+        bar.pack_start(sync, False, False, 0)
         return bar
+
+    def on_sync(self, _button) -> None:
+        before = len(self.sessions) if hasattr(self, "sessions") else 0
+        self.refresh(force=True)
+        now = len(self.sessions)
+        if now > before:
+            self.set_status(f"Found {now - before} new session"
+                            f"{'s' if now - before != 1 else ''}")
+        elif now < before:
+            self.set_status("Session list updated")
+        elif self.model_ready:
+            self.set_ready()
 
     def on_language_toggled(self, button, code: str) -> None:
         if self._lang_updating:
@@ -467,12 +519,53 @@ class RoVoice(Gtk.Window):
 
     # ------------------------------------------------------------- sessions
 
+    def _refresh_once(self) -> bool:
+        """One-shot refresh. Returns False so the timer does not repeat.
+
+        refresh() returns True to keep its own 2s timer alive, so scheduling it
+        directly with timeout_add installed a second permanent timer every time
+        a tab was added. Enough of those and the terminal is being interrogated
+        several times a second, which is what made the window stop responding.
+        """
+        self.refresh(force=True)
+        return False
+
     def refresh(self, force: bool = False) -> bool:
+        """Ask for a scan. The scan itself runs on a worker thread.
+
+        terminals.layout() is a synchronous accessibility call into
+        gnome-terminal-server, and that server answers when it feels like it —
+        measured between 7ms and 45ms idle, and far worse while a session is
+        printing. On the GTK main loop that is a frozen window, reliably during
+        exactly the moments a Claude Code session is busy working.
+        """
         if self.busy or self.recorder.recording:
             return True  # never reshuffle mid-utterance
+        if self._scanning:
+            return True  # a scan is already out; do not queue another
+        self._scanning = True
+        threading.Thread(target=self._scan_worker, args=(force,),
+                         daemon=True).start()
+        return True
 
-        live = sessions.live_sessions(exclude_pid=self.own_pid)
-        layout = terminals.layout()
+    def _scan_worker(self, force: bool) -> None:
+        try:
+            live = sessions.live_sessions(exclude_pid=self.own_pid)
+            layout = terminals.layout()
+        except Exception as exc:  # noqa: BLE001 - worker thread; report, keep polling
+            GLib.idle_add(self._scan_failed, str(exc))
+            return
+        GLib.idle_add(self._apply_scan, live, layout, force)
+
+    def _scan_failed(self, message: str) -> bool:
+        self._scanning = False
+        self.set_status(f"Cannot read terminals: {message}", problem=True)
+        return False
+
+    def _apply_scan(self, live: list, layout: list, force: bool) -> bool:
+        self._scanning = False
+        if self.busy or self.recorder.recording:
+            return False
         groups = build_groups(live, layout)
 
         # Tab positions, so delivery can jump straight to the right tab.
@@ -483,8 +576,9 @@ class RoVoice(Gtk.Window):
         signature = [(t, [(s.pid, s.display_title, s.status) for s in m])
                      for t, _w, m in groups]
         if not force and signature == self._signature:
-            return True
+            return False
         self._signature = signature
+        self.sessions = live
 
         keep = self.selected.pid if self.selected else _load_target().get("pid")
         for child in self.listbox.get_children():
@@ -514,7 +608,7 @@ class RoVoice(Gtk.Window):
             self.listbox.select_row(target_row)
         elif not live:
             self.set_status("No Claude Code sessions running", problem=True)
-        return True
+        return False
 
     def _group_heading(self, title: str, wid: str | None, count: int) -> Gtk.ListBoxRow:
         row = Gtk.ListBoxRow()
@@ -607,7 +701,7 @@ class RoVoice(Gtk.Window):
             if self.selected is not None and self.selected.pid == session.pid:
                 self.selected = None
             self.set_status(f"Closed {session.display_title}")
-            GLib.timeout_add(700, self.refresh, True)
+            GLib.timeout_add(700, self._refresh_once)
         else:
             self.set_status("Could not close that session", problem=True)
 
@@ -686,6 +780,7 @@ class RoVoice(Gtk.Window):
                  f"--working-directory={folder}",
                  "--", "claude", "--dangerously-skip-permissions"],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                env=clean_environment(),
             )
             GLib.timeout_add(1500, self._return_focus, mine)
             GLib.idle_add(self.set_status,
@@ -697,7 +792,12 @@ class RoVoice(Gtk.Window):
         """Put focus back on this window so Space works without a click."""
         if xid:
             inject.activate(hex(xid))
-        GLib.idle_add(self.refresh, True)
+        # _refresh_once, not refresh: an idle source repeats for as long as its
+        # callback returns True, and refresh() always does. This line installed
+        # a permanent idle handler that rescanned the terminal as fast as the
+        # main loop would allow — one per tab ever added — and that is what
+        # left the window unresponsive.
+        GLib.idle_add(self._refresh_once)
         return False
 
     # ------------------------------------------------------------ recording

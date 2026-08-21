@@ -216,6 +216,23 @@ button.langbtn:checked {
   color: #ffffff;
 }
 
+button.syncbtn {
+  min-width: 26px;
+  min-height: 26px;
+  padding: 0px;
+  margin-left: 6px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: #79839a;
+  box-shadow: none;
+}
+
+button.syncbtn:hover {
+  background: #232833;
+  color: #eef1f7;
+}
+
 /* ---------- close session ---------- */
 
 button.closebtn {
@@ -226,7 +243,7 @@ button.closebtn {
   border: none;
   border-radius: 5px;
   background: transparent;
-  color: #5c6478;
+  color: #e05252;
   font-size: 15px;
   font-weight: 700;
   text-shadow: none;
@@ -234,7 +251,11 @@ button.closebtn {
 }
 
 button.closebtn:hover {
-  background: #7a2f2f;
+  background: #e05252;
   color: #ffffff;
+}
+
+button.closebtn:active {
+  background: #b53c3c;
 }
 """

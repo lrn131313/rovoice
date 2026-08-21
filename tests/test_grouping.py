@@ -113,3 +113,26 @@ class TestTrustFolder:
         monkeypatch.setattr(app, "CLAUDE_CONFIG", str(path))
         assert app.trust_folder("/tmp") is False
         assert path.read_text() == "{ this is not json"
+
+
+class TestFreshSessionPlacement:
+    def test_new_session_is_placed_in_its_terminal_group(self):
+        """Was landing in "Not located" despite sitting in a visible tab."""
+        live = [sess(1, "lrn-37"), sess(2, "b", "bravo")]
+        layout = [TerminalWindow(title="bravo",
+                                 tabs=["bravo", "Claude Code"], wid="0x1")]
+        assert app.resolve_tabs(live, layout) == {2: ("0x1", 0), 1: ("0x1", 1)}
+
+    def test_two_new_sessions_pair_oldest_to_leftmost_tab(self):
+        """live_sessions() is newest first; tabs are appended left to right."""
+        newest, oldest = sess(2, "lrn-b2"), sess(1, "lrn-a1")
+        layout = [TerminalWindow(title="Claude Code",
+                                 tabs=["Claude Code", "Claude Code"], wid="0x1")]
+        placed = app.resolve_tabs([newest, oldest], layout)
+        assert placed == {1: ("0x1", 0), 2: ("0x1", 1)}
+
+    def test_titled_session_does_not_steal_a_new_tab(self):
+        live = [sess(1, "a", "alpha")]
+        layout = [TerminalWindow(title="alpha",
+                                 tabs=["alpha", "Claude Code"], wid="0x1")]
+        assert app.resolve_tabs(live, layout) == {1: ("0x1", 0)}

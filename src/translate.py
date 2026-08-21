@@ -47,7 +47,7 @@ just said would."""
 
 LANGUAGES: dict[str, dict[str, str]] = {
     "en": {
-        "label": "EN",
+        "label": "EN",   # shown on the toggle
         "name": "English",
         "prompt": f"""You translate Romanian dictation into natural English.
 
@@ -56,7 +56,7 @@ LANGUAGES: dict[str, dict[str, str]] = {
 Output ONLY the English translation. No preamble, no quotes, no commentary.""",
     },
     "zh": {
-        "label": "中文",
+        "label": "CN",
         "name": "Chinese",
         # Chinese technical writing keeps English identifiers inline rather
         # than translating them; rendering "pull request" as 拉取请求 would
@@ -75,7 +75,7 @@ Output ONLY the Chinese translation. No preamble, no quotes, no pinyin, no \
 commentary.""",
     },
     "ja": {
-        "label": "日本語",
+        "label": "JP",
         "name": "Japanese",
         "prompt": f"""You translate Romanian dictation into natural Japanese, \
 as a Japanese software engineer would write it.
