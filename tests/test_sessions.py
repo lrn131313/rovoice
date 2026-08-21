@@ -65,3 +65,33 @@ class TestFindWindow:
         s = make(name="MAIN")
         wins = [Window("0x01", "MAIN - Brave"), Window("0x02", "Rabby Desktop")]
         assert sessions.find_window(s, wins) is None
+
+
+class TestDisplayTitleMatchesTheTab:
+    """The app's label must equal what the terminal tab shows.
+
+    Claude Code titles the terminal with the user's session name when they
+    named it, and with the transcript's aiTitle when the name was auto-derived.
+    Preferring aiTitle unconditionally made the list impossible to match
+    against the tab bar.
+    """
+
+    def test_user_named_session_shows_its_name(self):
+        s = Session(pid=1, session_id="s", name="MAIN", cwd="/tmp", status="busy",
+                    ai_title="form-validation-fuel-type-rules", name_source=None)
+        assert s.display_title == "MAIN"
+
+    def test_derived_name_falls_back_to_ai_title(self):
+        s = Session(pid=1, session_id="s", name="lrn-6c", cwd="/tmp", status="busy",
+                    ai_title="Ubuntu ISO download", name_source="derived")
+        assert s.display_title == "Ubuntu ISO download"
+
+    def test_derived_name_with_no_ai_title_keeps_the_name(self):
+        s = Session(pid=1, session_id="s", name="lrn-d3", cwd="/tmp", status="busy",
+                    ai_title=None, name_source="derived")
+        assert s.display_title == "lrn-d3"
+
+    def test_titles_include_every_form_the_tab_might_show(self):
+        s = Session(pid=1, session_id="s", name="MAIN", cwd="/tmp", status="busy",
+                    ai_title="form-validation", name_source=None)
+        assert s.titles == ["MAIN", "form-validation"]

@@ -83,22 +83,34 @@ class RoVoice(Gtk.Window):
         self.transcriber = stt.Transcriber()
         self.model_ready = False
         self.busy = False
+        self.scanning = False
         self.sessions: list = []
         self.selected = None
         self.own_pid = os.getppid()
+        self.wmap = sessions.WindowMap()
 
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         self.add(box)
 
+        top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         header = Gtk.Label(xalign=0)
-        header.set_markup("<b>Claude Code session</b>")
-        box.pack_start(header, False, False, 0)
+        header.set_markup("<b>Claude Code sessions</b>")
+        top.pack_start(header, True, True, 0)
+        self.scan_button = Gtk.Button(label="Find tabs")
+        self.scan_button.set_tooltip_text(
+            "Cycle through each terminal's tabs to discover which sessions "
+            "they hold. Visible while it runs."
+        )
+        self.scan_button.connect("clicked", self.on_scan)
+        top.pack_start(self.scan_button, False, False, 0)
+        box.pack_start(top, False, False, 0)
 
         scroller = Gtk.ScrolledWindow()
         scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        scroller.set_min_content_height(150)
+        scroller.set_min_content_height(200)
         self.listbox = Gtk.ListBox()
         self.listbox.set_selection_mode(Gtk.SelectionMode.SINGLE)
+        self.listbox.set_header_func(self._noop_header)
         self.listbox.connect("row-selected", self.on_row_selected)
         scroller.add(self.listbox)
         box.pack_start(scroller, True, True, 0)
@@ -148,13 +160,26 @@ class RoVoice(Gtk.Window):
 
     # ------------------------------------------------------------- sessions
 
-    def refresh_sessions(self) -> bool:
-        if self.busy or self.recorder.recording:
+    @staticmethod
+    def _noop_header(row, before) -> None:
+        """Group headings are rows of their own, so no separator func needed."""
+        return None
+
+    def refresh_sessions(self, force: bool = False) -> bool:
+        if self.busy or self.recorder.recording or self.scanning:
             return True  # never reshuffle the list mid-utterance
 
         found = sessions.live_sessions(exclude_pid=self.own_pid)
-        signature = [(s.pid, s.label(), s.status) for s in found]
-        if signature == getattr(self, "_signature", None):
+        wins = sessions.windows()
+        self.wmap.forget_missing(wins)
+        learned = self.wmap.observe(found, wins)
+
+        groups = sessions.group_by_window(found, wins, self.wmap)
+        signature = [
+            (title, [(s.pid, s.display_title, s.status) for s in members])
+            for title, _, members in groups
+        ]
+        if not force and not learned and signature == getattr(self, "_signature", None):
             return True
         self._signature = signature
         self.sessions = found
@@ -164,28 +189,55 @@ class RoVoice(Gtk.Window):
             self.listbox.remove(child)
 
         target_row = None
-        for session in found:
-            row = Gtk.ListBoxRow()
-            row.session = session
-            line = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-            line.set_border_width(6)
-
-            name = Gtk.Label(xalign=0)
-            name.set_markup(f"<b>{GLib.markup_escape_text(session.project)}</b>")
-            line.pack_start(name, False, False, 0)
-
-            topic = session.ai_title or session.name
-            detail = Gtk.Label(xalign=0)
-            detail.set_markup(
-                f"<small>{GLib.markup_escape_text(topic)}  ·  {session.status}</small>"
+        for window_title, _wid, members in groups:
+            heading = Gtk.ListBoxRow()
+            heading.session = None
+            heading.set_selectable(False)
+            heading.set_activatable(False)
+            label = Gtk.Label(xalign=0)
+            # A terminal window is titled after whichever tab is in front, so
+            # the heading is prefixed to distinguish "the window currently
+            # showing X" from the session X itself.
+            prefix = "Terminal" if _wid else "Not located yet"
+            shown = f"{prefix}  ·  {window_title}" if _wid else prefix
+            label.set_markup(
+                f"<small><b>{GLib.markup_escape_text(shown)}</b>"
+                f"  ·  {len(members)} tab{'s' if len(members) != 1 else ''}</small>"
             )
-            detail.set_ellipsize(Pango.EllipsizeMode.END)
-            line.pack_start(detail, False, False, 0)
+            label.set_ellipsize(Pango.EllipsizeMode.END)
+            label.set_margin_top(8)
+            label.set_margin_bottom(2)
+            label.set_margin_start(4)
+            heading.add(label)
+            self.listbox.add(heading)
 
-            row.add(line)
-            self.listbox.add(row)
-            if session.pid == keep:
-                target_row = row
+            for session in members:
+                row = Gtk.ListBoxRow()
+                row.session = session
+                line = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+                line.set_border_width(6)
+                line.set_margin_start(12)
+
+                # Exactly what the terminal tab shows, so the two can be matched.
+                name = Gtk.Label(xalign=0)
+                name.set_markup(
+                    f"<b>{GLib.markup_escape_text(session.display_title)}</b>"
+                )
+                name.set_ellipsize(Pango.EllipsizeMode.END)
+                line.pack_start(name, False, False, 0)
+
+                detail = Gtk.Label(xalign=0)
+                detail.set_markup(
+                    f"<small>{GLib.markup_escape_text(session.project)}"
+                    f"  ·  {session.status}</small>"
+                )
+                detail.set_ellipsize(Pango.EllipsizeMode.END)
+                line.pack_start(detail, False, False, 0)
+
+                row.add(line)
+                self.listbox.add(row)
+                if session.pid == keep:
+                    target_row = row
 
         self.listbox.show_all()
         if target_row is not None:
@@ -194,10 +246,50 @@ class RoVoice(Gtk.Window):
             self.set_status("No Claude Code sessions running.")
         return True
 
-    def on_row_selected(self, _listbox, row) -> None:
-        if row is None:
-            self.selected = None
+    def on_scan(self, _button) -> None:
+        """Walk each terminal's tabs so every session can be grouped."""
+        if self.scanning or self.busy or self.recorder.recording:
             return
+        self.scanning = True
+        self.scan_button.set_sensitive(False)
+        self.set_status("Looking through terminal tabs…")
+        threading.Thread(target=self._scan_worker, daemon=True).start()
+
+    def _scan_worker(self) -> None:
+        found = 0
+        try:
+            live = sessions.live_sessions(exclude_pid=self.own_pid)
+            wins = sessions.windows()
+            terminals = {w.wid for s in live for w in sessions.candidate_windows(s, wins)}
+            by_title = {}
+            for session in live:
+                for title in session.titles:
+                    by_title.setdefault(title, session)
+
+            for wid in sorted(terminals):
+                try:
+                    for title in inject.scan_tabs(wid):
+                        session = by_title.get(title)
+                        if session is not None and self.wmap.remember(session, wid):
+                            found += 1
+                except inject.InjectError:
+                    continue
+        finally:
+            GLib.idle_add(self._scan_done, found)
+
+    def _scan_done(self, found: int) -> bool:
+        self.scanning = False
+        self.scan_button.set_sensitive(True)
+        self.set_status(
+            f"Located {found} session{'s' if found != 1 else ''}."
+            if found else "No new sessions located."
+        )
+        self.refresh_sessions(force=True)
+        return False
+
+    def on_row_selected(self, _listbox, row) -> None:
+        if row is None or getattr(row, "session", None) is None:
+            return  # group heading, not a session
         self.selected = row.session
         _save_target(self.selected)
         if self.model_ready:

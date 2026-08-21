@@ -40,6 +40,7 @@ class Session:
     cwd: str
     status: str
     ai_title: str | None = None
+    name_source: str | None = None
 
     @property
     def project(self) -> str:
@@ -50,18 +51,30 @@ class Session:
         return os.path.basename(self.cwd.rstrip("/")) or self.cwd
 
     @property
+    def display_title(self) -> str:
+        """Exactly what this session's terminal tab shows.
+
+        Claude Code derives a placeholder name (lrn-6c, lrn-d3) when the user
+        has not named the session, and in that case titles the terminal with
+        the conversation's aiTitle instead. A name the user chose wins over
+        aiTitle. Showing anything else makes the app's list impossible to match
+        against the tab bar.
+        """
+        if self.name and self.name_source != "derived":
+            return self.name
+        return self.ai_title or self.name
+
+    @property
     def titles(self) -> list[str]:
-        """Titles this session may be displaying, most specific first."""
-        out = []
-        if self.ai_title:
-            out.append(self.ai_title)
-        if self.name and self.name not in out:
-            out.append(self.name)
-        return out
+        """Titles this session may be displaying, most likely first."""
+        out = [self.display_title]
+        for extra in (self.ai_title, self.name):
+            if extra and extra not in out:
+                out.append(extra)
+        return [t for t in out if t]
 
     def label(self) -> str:
-        topic = self.ai_title or self.name
-        return f"{self.project} — {topic}" if topic != self.project else self.project
+        return f"{self.project} — {self.display_title}"
 
 
 @dataclass
@@ -135,6 +148,7 @@ def live_sessions(exclude_pid: int | None = None) -> list[Session]:
                 cwd=data.get("cwd") or "?",
                 status=data.get("status") or "unknown",
                 ai_title=_ai_title(session_id) if session_id else None,
+                name_source=data.get("nameSource"),
             ),
         ))
 
@@ -195,6 +209,102 @@ def terminal_pid(session: Session, max_depth: int = 12) -> int | None:
             return pid
         pid = _ppid(pid)
     return None
+
+
+STATE_DIR = os.path.expanduser("~/.local/state/rovoice")
+WINDOW_MAP = os.path.join(STATE_DIR, "window-map.json")
+
+
+class WindowMap:
+    """Remembers which window each session lives in.
+
+    gnome-terminal-server owns every window and tab as one process, so a
+    session cannot be attributed to a window by inspecting it. The mapping is
+    instead learned: whenever a session is observed as the front tab of a
+    window, that pairing is recorded and persisted. Switching between tabs
+    while working fills the map in on its own; scan_window() forces it.
+    """
+
+    def __init__(self) -> None:
+        self._map: dict[str, str] = {}
+        self.load()
+
+    def load(self) -> None:
+        try:
+            with open(WINDOW_MAP) as fh:
+                data = json.load(fh)
+            if isinstance(data, dict):
+                self._map = {k: v for k, v in data.items() if isinstance(v, str)}
+        except (OSError, json.JSONDecodeError):
+            self._map = {}
+
+    def save(self) -> None:
+        try:
+            os.makedirs(STATE_DIR, exist_ok=True)
+            with open(WINDOW_MAP, "w") as fh:
+                json.dump(self._map, fh, indent=2)
+        except OSError:
+            pass
+
+    def get(self, session: Session) -> str | None:
+        return self._map.get(session.session_id)
+
+    def remember(self, session: Session, wid: str) -> bool:
+        """Record a session/window pairing. True if this was new information."""
+        if self._map.get(session.session_id) == wid:
+            return False
+        self._map[session.session_id] = wid
+        self.save()
+        return True
+
+    def observe(self, sess: list[Session], wins: list[Window]) -> bool:
+        """Learn from whatever happens to be visible right now."""
+        by_title: dict[str, Window] = {}
+        for window in wins:
+            by_title.setdefault(window.clean_title, window)
+
+        changed = False
+        for session in sess:
+            for title in session.titles:
+                window = by_title.get(title)
+                if window is not None:
+                    changed |= self.remember(session, window.wid)
+                    break
+        return changed
+
+    def forget_missing(self, wins: list[Window]) -> None:
+        live = {w.wid for w in wins}
+        stale = [k for k, v in self._map.items() if v not in live]
+        for key in stale:
+            del self._map[key]
+        if stale:
+            self.save()
+
+
+def group_by_window(
+    sess: list[Session], wins: list[Window], wmap: WindowMap
+) -> list[tuple[str, str | None, list[Session]]]:
+    """Sessions arranged as (window title, window id, sessions).
+
+    Sessions whose window is not yet known are collected under a final group
+    with no window id, so they stay selectable rather than disappearing.
+    """
+    titles = {w.wid: w.clean_title for w in wins}
+    buckets: dict[str, list[Session]] = {}
+    unknown: list[Session] = []
+
+    for session in sess:
+        wid = wmap.get(session)
+        if wid and wid in titles:
+            buckets.setdefault(wid, []).append(session)
+        else:
+            unknown.append(session)
+
+    groups = [(titles[wid], wid, members) for wid, members in buckets.items()]
+    groups.sort(key=lambda g: g[0].lower())
+    if unknown:
+        groups.append(("Not located yet", None, unknown))
+    return groups
 
 
 def candidate_windows(session: Session, wins: list[Window] | None = None) -> list[Window]:

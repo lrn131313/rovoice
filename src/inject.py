@@ -25,6 +25,8 @@ import subprocess
 import threading
 import time
 
+import sessions
+
 KEYBIND_SCHEMA = (
     "org.gnome.Terminal.Legacy.Keybindings:"
     "/org/gnome/terminal/legacy/keybindings/"
@@ -95,10 +97,18 @@ def _active() -> int | None:
 
 
 def window_title(wid: str) -> str:
+    """The window's title with Claude Code's status glyph removed.
+
+    Claude Code prefixes the terminal title with a spinner glyph that changes
+    as the session works, so a raw title never equals a stored one. Comparing
+    raw titles here silently defeated every tab match: the correct tab was
+    cycled past unrecognised.
+    """
     try:
-        return _run(["xdotool", "getwindowname", str(_wid_int(wid))]).stdout.strip()
+        raw = _run(["xdotool", "getwindowname", str(_wid_int(wid))]).stdout.strip()
     except (OSError, subprocess.SubprocessError):
         return ""
+    return sessions.strip_glyph(raw)
 
 
 def _clipboard_get() -> str | None:
@@ -177,6 +187,30 @@ def bring_tab_to_front(wid: str, wanted: list[str], bindings=None) -> bool:
         if current == start:
             break
     return False
+
+
+def scan_tabs(wid: str, bindings=None) -> list[str]:
+    """Every tab title in a window, leaving the original tab in front.
+
+    Used to discover which sessions live in which window. gnome-terminal has
+    no API for this, so the tabs are cycled and their titles read. Visible, so
+    it runs only when the user asks for it.
+    """
+    bindings = bindings or terminal_bindings()
+    if not activate(wid):
+        raise InjectError(f"could not focus window {wid}")
+
+    start = window_title(wid)
+    seen = [start]
+    for _ in range(MAX_TABS):
+        _send(bindings["next-tab"], wid)
+        time.sleep(0.18)
+        current = window_title(wid)
+        if current == start:
+            break
+        if current not in seen:
+            seen.append(current)
+    return seen
 
 
 def paste(text: str, wid: str, expect_titles: list[str] | None = None) -> None:
