@@ -32,7 +32,10 @@ class RecorderError(RuntimeError):
 class Recorder:
     """Records while held. `level` tracks input amplitude for the UI."""
 
-    def __init__(self) -> None:
+    def __init__(self, device: str | None = None) -> None:
+        # None means whatever ALSA calls "default", which follows the system
+        # setting. An explicit id pins the app to one microphone regardless.
+        self.device = device
         self._proc: subprocess.Popen | None = None
         self._thread: threading.Thread | None = None
         self._chunks: list[bytes] = []
@@ -51,10 +54,12 @@ class Recorder:
         self.level = 0.0
         self.peak = 0.0
         try:
+            command = ["arecord", "-q", "-f", "S16_LE", "-r", str(SAMPLE_RATE),
+                       "-c", str(CHANNELS), "-t", "raw"]
+            if self.device and self.device != "default":
+                command += ["-D", self.device]
             self._proc = subprocess.Popen(
-                ["arecord", "-q", "-f", "S16_LE", "-r", str(SAMPLE_RATE),
-                 "-c", str(CHANNELS), "-t", "raw"],
-                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             )
         except OSError as exc:
             self._proc = None

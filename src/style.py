@@ -266,6 +266,10 @@ paned > separator {
   margin: 6px 0px;
 }
 
+.chosen {
+  color: #6fdca0;
+}
+
 /* ---------- close session ---------- */
 
 button.closebtn {

@@ -27,6 +27,7 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, GLib, Gtk, Pango  # noqa: E402
 
+import audio  # noqa: E402
 import inject  # noqa: E402
 import picker  # noqa: E402
 import sessions  # noqa: E402
@@ -136,6 +137,25 @@ def load_language() -> str:
 def save_language(code: str) -> None:
     config = _config()
     config["language"] = code
+    os.makedirs(os.path.dirname(CONFIG), exist_ok=True)
+    try:
+        with open(CONFIG, "w") as fh:
+            json.dump(config, fh, indent=2)
+    except OSError:
+        pass
+
+
+def load_input_device() -> str | None:
+    value = _config().get("input_device")
+    return value if isinstance(value, str) and value else None
+
+
+def save_input_device(device_id: str | None) -> None:
+    config = _config()
+    if device_id and device_id != audio.DEFAULT_ID:
+        config["input_device"] = device_id
+    else:
+        config.pop("input_device", None)
     os.makedirs(os.path.dirname(CONFIG), exist_ok=True)
     try:
         with open(CONFIG, "w") as fh:
@@ -382,7 +402,7 @@ class RoVoice(Gtk.Window):
             Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
         )
 
-        self.recorder = Recorder()
+        self.recorder = Recorder(device=load_input_device())
         self.transcriber = stt.Transcriber()
         self.model_ready = False
         self.busy = False
@@ -474,7 +494,91 @@ class RoVoice(Gtk.Window):
             "(the list also refreshes on its own every 2 seconds)")
         sync.connect("clicked", self.on_sync)
         bar.pack_start(sync, False, False, 0)
+
+        mic = Gtk.MenuButton()
+        mic.set_image(Gtk.Image.new_from_icon_name(
+            "audio-input-microphone-symbolic", Gtk.IconSize.SMALL_TOOLBAR))
+        mic.get_style_context().add_class("syncbtn")
+        mic.set_valign(Gtk.Align.CENTER)
+        mic.set_relief(Gtk.ReliefStyle.NONE)
+        mic.set_tooltip_text("Choose which microphone to record from")
+        self.mic_popover = Gtk.Popover()
+        self.mic_popover.get_style_context().add_class("rovoice")
+        mic.set_popover(self.mic_popover)
+        mic.connect("toggled", self.on_mic_menu)
+        bar.pack_start(mic, False, False, 0)
         return bar
+
+    # ------------------------------------------------------------ microphone
+
+    def on_mic_menu(self, button) -> None:
+        if button.get_active():
+            self._build_mic_menu()
+
+    def _build_mic_menu(self) -> None:
+        """List the inputs and start listening to each for signal.
+
+        Probing takes about a second per device, so it runs on a worker thread
+        and each row fills in as its answer arrives.
+        """
+        for child in self.mic_popover.get_children():
+            self.mic_popover.remove(child)
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        box.set_border_width(10)
+        title = Gtk.Label(label="MICROPHONE", xalign=0)
+        title.get_style_context().add_class("group-head")
+        box.pack_start(title, False, False, 0)
+
+        listbox = Gtk.ListBox()
+        listbox.get_style_context().add_class("sessions")
+        listbox.set_selection_mode(Gtk.SelectionMode.NONE)
+        current = self.recorder.device or audio.DEFAULT_ID
+        self._mic_status = {}
+        found = audio.devices()
+        for device in found:
+            row = Gtk.ListBoxRow()
+            row.device_id = device.id
+            line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+            name = Gtk.Label(label=device.label, xalign=0)
+            name.get_style_context().add_class("session-name")
+            if device.id == current:
+                name.get_style_context().add_class("chosen")
+            line.pack_start(name, True, True, 0)
+            state = Gtk.Label(label="listening", xalign=1)
+            state.get_style_context().add_class("session-meta")
+            line.pack_end(state, False, False, 0)
+            self._mic_status[device.id] = state
+            row.add(line)
+            listbox.add(row)
+        listbox.connect("row-activated", self.on_mic_chosen)
+        box.pack_start(listbox, False, False, 0)
+        box.show_all()
+        self.mic_popover.add(box)
+        threading.Thread(target=self._probe_mics, args=(found,),
+                         daemon=True).start()
+
+    def _probe_mics(self, found: list) -> None:
+        for device in found:
+            GLib.idle_add(self._mic_probed, device.id, audio.probe(device.id))
+
+    def _mic_probed(self, device_id: str, peak: float) -> bool:
+        label = self._mic_status.get(device_id)
+        if label is not None:
+            label.set_text("signal" if audio.has_signal(peak) else "silent")
+            label.get_style_context().add_class(
+                "badge-idle" if audio.has_signal(peak) else "problem")
+        return False
+
+    def on_mic_chosen(self, _listbox, row) -> None:
+        device_id = getattr(row, "device_id", None)
+        if device_id is None:
+            return
+        self.recorder.device = (None if device_id == audio.DEFAULT_ID
+                                else device_id)
+        save_input_device(device_id)
+        self.mic_popover.popdown()
+        self.set_status(f"Microphone: {audio.label_for(self.recorder.device)}")
 
     def on_sync(self, _button) -> None:
         before = len(self.sessions)
@@ -929,8 +1033,13 @@ class RoVoice(Gtk.Window):
             return
         if peak < 0.02:
             os.remove(wav)
-            GLib.idle_add(self._abort,
-                          "Almost no sound recorded — check the microphone")
+            # Naming the device turns a vague warning into something the user
+            # can act on: a measured case here was a headset whose own mute
+            # switch was on, silent even read straight from ALSA.
+            GLib.idle_add(
+                self._abort,
+                f"No sound from {audio.label_for(self.recorder.device)} — "
+                f"check its mic switch, or pick another with the mic button")
             return
         self._pipeline(wav, session)
 
