@@ -60,6 +60,25 @@ window.rovoice {
   background: #26744a;
 }
 
+/* ---------- scrollbar ---------- */
+
+scrollbar {
+  background: transparent;
+  border: none;
+}
+
+scrollbar slider {
+  background: #333b4a;
+  border: none;
+  border-radius: 4px;
+  min-width: 7px;
+  margin: 2px;
+}
+
+scrollbar slider:hover   { background: #465166; }
+scrollbar slider:active  { background: #5a6880; }
+scrollbar trough         { background: transparent; border: none; }
+
 /* ---------- session rows ---------- */
 
 list.sessions {
@@ -70,7 +89,7 @@ list.sessions > row {
   background: #1a1e26;
   border: 1px solid #232833;
   border-radius: 10px;
-  margin: 3px 0px;
+  margin: 3px 4px 3px 0px;
   padding: 9px 11px;
 }
 
@@ -88,7 +107,8 @@ list.sessions > row.heading,
 list.sessions > row.heading:hover {
   background: transparent;
   border: none;
-  padding: 12px 2px 2px 2px;
+  /* right padding keeps the + button clear of the scrollbar column */
+  padding: 12px 6px 2px 2px;
   margin: 0px;
 }
 

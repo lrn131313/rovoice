@@ -319,6 +319,11 @@ class RoVoice(Gtk.Window):
         scroller = Gtk.ScrolledWindow()
         scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         scroller.set_border_width(10)
+        # Overlay scrolling floats the bar on top of the content, where it
+        # covers the + button and the right edge of every row, and swallows
+        # clicks meant for them. Reserving its own column costs a few pixels
+        # and keeps everything clickable.
+        scroller.set_overlay_scrolling(False)
         self.listbox = Gtk.ListBox()
         self.listbox.get_style_context().add_class("sessions")
         self.listbox.set_selection_mode(Gtk.SelectionMode.SINGLE)
