@@ -61,6 +61,13 @@ class TestAgainstTheRealAPI:
         assert "dev branch" in english or "branch" in english
 
     def test_returns_english_not_romanian(self):
+        """Assert the output is English, not that it picked one wording.
+
+        "Salut, ce faci?" translates equally well as "Hello", "Hi" or "Hey";
+        pinning the greeting tests the model's phrasing rather than the
+        behaviour we care about.
+        """
         english = translate.translate("Salut, ce faci? Mă înțelegi?").lower()
-        assert "hello" in english or "hi" in english
-        assert "salut" not in english
+        romanian_markers = ("salut", "ce faci", "înțelegi", "intelegi")
+        assert not any(word in english for word in romanian_markers)
+        assert "you" in english  # a question addressed to the listener
