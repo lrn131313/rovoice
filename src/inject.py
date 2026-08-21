@@ -165,22 +165,34 @@ def _send(keys: str, wid: str) -> None:
     _run(["xdotool", "key", "--clearmodifiers", keys])
 
 
-def bring_tab_to_front(wid: str, wanted: list[str], bindings=None) -> bool:
-    """Cycle tabs until one of `wanted` titles is showing.
+def bring_tab_to_front(wid: str, wanted: list[str], bindings=None,
+                       tab_index: int | None = None) -> bool:
+    """Put one of `wanted` titles in front, as directly as possible.
+
+    With `tab_index` (0-based, from the accessibility tree) a single Alt+N
+    jumps straight there. Without it the tabs are cycled one at a time, which
+    costs ~0.18s per tab and is noticeably slow in a window with several.
 
     Returns to wherever it started if no tab matches, so a failed search does
-    not leave the user's terminal on a different tab than they left it.
+    not leave the terminal on a different tab than the user left it.
     """
-    bindings = bindings or terminal_bindings()
-    next_tab = bindings["next-tab"]
-
     if window_title(wid) in wanted:
         return True
 
+    bindings = bindings or terminal_bindings()
+
+    # Alt+1..9 is a stock gnome-terminal binding for "switch to tab N".
+    if tab_index is not None and 0 <= tab_index < 9:
+        _send(f"alt+{tab_index + 1}", wid)
+        time.sleep(0.12)
+        if window_title(wid) in wanted:
+            return True
+        # Fall through: the index was stale, so search properly.
+
     start = window_title(wid)
     for _ in range(MAX_TABS):
-        _send(next_tab, wid)
-        time.sleep(0.18)
+        _send(bindings["next-tab"], wid)
+        time.sleep(0.14)
         current = window_title(wid)
         if current in wanted:
             return True
@@ -213,13 +225,14 @@ def scan_tabs(wid: str, bindings=None) -> list[str]:
     return seen
 
 
-def paste(text: str, wid: str, expect_titles: list[str] | None = None) -> None:
+def paste(text: str, wid: str, expect_titles: list[str] | None = None,
+          tab_index: int | None = None) -> None:
     """Paste text into a session's prompt. Raises InjectError if it cannot.
 
     `expect_titles` names the titles the target session may display. When
     given, the correct tab is brought to the front first and the title is
     re-checked immediately before pasting — so text never lands in a session
-    the user did not choose.
+    the user did not choose. `tab_index` makes that jump direct.
     """
     if not text.strip():
         raise InjectError("refusing to paste empty text")
@@ -230,7 +243,7 @@ def paste(text: str, wid: str, expect_titles: list[str] | None = None) -> None:
         raise InjectError(f"could not focus window {wid} — no keystrokes sent")
 
     if expect_titles:
-        if not bring_tab_to_front(wid, expect_titles, bindings):
+        if not bring_tab_to_front(wid, expect_titles, bindings, tab_index):
             raise InjectError(
                 "target session is not in any tab of this window — nothing pasted"
             )

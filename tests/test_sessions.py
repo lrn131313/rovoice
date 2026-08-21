@@ -95,3 +95,46 @@ class TestDisplayTitleMatchesTheTab:
         s = Session(pid=1, session_id="s", name="MAIN", cwd="/tmp", status="busy",
                     ai_title="form-validation", name_source=None)
         assert s.titles == ["MAIN", "form-validation"]
+
+
+class TestHistoryRetention:
+    """Transcripts are pruned by age; 0 days disables the log entirely."""
+
+    def _write(self, tmp_path, monkeypatch, ages_days):
+        import json as _json
+        from datetime import datetime, timedelta, timezone
+        import app as _app
+
+        path = tmp_path / "history.jsonl"
+        now = datetime.now(timezone.utc)
+        with open(path, "w") as fh:
+            for age in ages_days:
+                stamp = (now - timedelta(days=age)).isoformat()
+                fh.write(_json.dumps({"at": stamp, "ro": "x", "en": "y"}) + "\n")
+        monkeypatch.setattr(_app, "HISTORY", str(path))
+        return path, _app
+
+    def test_old_entries_are_dropped(self, tmp_path, monkeypatch):
+        path, _app = self._write(tmp_path, monkeypatch, [0, 3, 10, 30])
+        _app._prune(7)
+        assert len(open(path).read().strip().splitlines()) == 2
+
+    def test_nothing_dropped_when_all_recent(self, tmp_path, monkeypatch):
+        path, _app = self._write(tmp_path, monkeypatch, [0, 1, 2])
+        _app._prune(7)
+        assert len(open(path).read().strip().splitlines()) == 3
+
+    def test_zero_days_means_do_not_log(self, tmp_path, monkeypatch):
+        import app as _app
+        path = tmp_path / "history.jsonl"
+        monkeypatch.setattr(_app, "HISTORY", str(path))
+        monkeypatch.setattr(_app, "history_days", lambda: 0)
+        _app._log("salut", "hello", "sess", None)
+        assert not path.exists()
+
+    def test_corrupt_lines_are_discarded(self, tmp_path, monkeypatch):
+        path, _app = self._write(tmp_path, monkeypatch, [0])
+        with open(path, "a") as fh:
+            fh.write("not json at all\n")
+        _app._prune(7)
+        assert len(open(path).read().strip().splitlines()) == 1

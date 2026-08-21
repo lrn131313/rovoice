@@ -1,13 +1,13 @@
 """rovoice — hold Space, speak Romanian, get English in a Claude Code prompt.
 
-The window owns nothing but the interface. Recording, transcription, the
-translation call and injection all run on a worker thread and report back via
+The window owns the interface only. Recording, transcription, the translation
+call and injection run on a worker thread and report back through
 GLib.idle_add, because the pipeline takes roughly 1.5s and blocking the GTK
-main loop would freeze the level meter exactly when the user is watching it.
+main loop would freeze the level meter exactly while the user is watching it.
 
-Space is handled as an ordinary key event on a focused window rather than a
-global grab. Grabbing Space system-wide would make it impossible to type a
-space in any other application.
+Space is an ordinary key event on a focused window, not a global grab.
+Grabbing Space system-wide would make it impossible to type a space anywhere
+else.
 
 Nothing here ever presses Enter.
 """
@@ -16,43 +16,96 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import threading
-import time
 from datetime import datetime, timezone
 
 import gi
 
 gi.require_version("Gtk", "3.0")
-from gi.repository import GLib, Gtk, Pango  # noqa: E402
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gdk, GLib, Gtk, Pango  # noqa: E402
 
 import inject  # noqa: E402
 import sessions  # noqa: E402
 import stt  # noqa: E402
+import terminals  # noqa: E402
 import translate  # noqa: E402
 from recorder import Recorder  # noqa: E402
+from style import CSS  # noqa: E402
 
 HISTORY = os.path.expanduser("~/.local/share/rovoice/history.jsonl")
 STATE = os.path.expanduser("~/.local/state/rovoice/target.json")
+CONFIG = os.path.expanduser("~/.config/rovoice/config.json")
+ICON_NAME = "rovoice"
+ICON_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                         "..", "share", "rovoice.svg")
 REFRESH_MS = 2000
 METER_MS = 60
+DEFAULT_HISTORY_DAYS = 7
+
+BADGE = {"busy": "badge-busy", "idle": "badge-idle",
+         "shell": "badge-shell", "waiting": "badge-wait"}
+
+
+# ----------------------------------------------------------------- storage
+
+def _config() -> dict:
+    try:
+        with open(CONFIG) as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def history_days() -> int:
+    """How long to keep transcripts. 0 disables the log entirely."""
+    value = _config().get("history_days", DEFAULT_HISTORY_DAYS)
+    return value if isinstance(value, int) and value >= 0 else DEFAULT_HISTORY_DAYS
+
+
+def _prune(days: int) -> None:
+    if not os.path.exists(HISTORY):
+        return
+    cutoff = datetime.now(timezone.utc).timestamp() - days * 86400
+    kept = []
+    try:
+        with open(HISTORY) as fh:
+            for line in fh:
+                try:
+                    stamp = datetime.fromisoformat(json.loads(line)["at"]).timestamp()
+                except (json.JSONDecodeError, KeyError, ValueError):
+                    continue
+                if stamp >= cutoff:
+                    kept.append(line)
+        tmp = HISTORY + ".tmp"
+        with open(tmp, "w") as fh:
+            fh.writelines(kept)
+        os.replace(tmp, HISTORY)
+    except OSError:
+        pass
 
 
 def _log(romanian: str, english: str | None, session: str, error: str | None) -> None:
-    """Keep both languages. The prompt gets clean English; this keeps the
-    original recoverable when a translation looks wrong."""
+    """Keep both languages so a bad translation can be traced to what was said.
+
+    This log turned a silent paste failure into an immediate answer once
+    already. Set history_days to 0 in ~/.config/rovoice/config.json to disable.
+    """
+    days = history_days()
+    if days == 0:
+        return
     os.makedirs(os.path.dirname(HISTORY), exist_ok=True)
-    record = {
-        "at": datetime.now(timezone.utc).isoformat(),
-        "session": session,
-        "ro": romanian,
-        "en": english,
-        "error": error,
-    }
     try:
         with open(HISTORY, "a") as fh:
-            fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+            fh.write(json.dumps({
+                "at": datetime.now(timezone.utc).isoformat(),
+                "session": session, "ro": romanian, "en": english, "error": error,
+            }, ensure_ascii=False) + "\n")
     except OSError:
         pass
+    _prune(days)
 
 
 def _save_target(session) -> None:
@@ -72,74 +125,141 @@ def _load_target() -> dict:
         return {}
 
 
+# --------------------------------------------------------------- grouping
+
+def build_groups(live: list, layout: list) -> list[tuple[str, str | None, list]]:
+    """Sessions arranged under the terminal window holding them.
+
+    Tab order comes from the accessibility tree, so the list matches the tab
+    bar left to right. Sessions in no known window still appear, so they stay
+    reachable.
+    """
+    by_title = {}
+    for session in live:
+        for title in session.titles:
+            by_title.setdefault(title, session)
+
+    groups: list[tuple[str, str | None, list]] = []
+    placed: set[int] = set()
+
+    for terminal in layout:
+        members = []
+        for tab in terminal.tabs:
+            session = by_title.get(tab)
+            if session is not None and session.pid not in placed:
+                members.append(session)
+                placed.add(session.pid)
+        if members:
+            groups.append((terminal.title, terminal.wid, members))
+
+    leftover = [s for s in live if s.pid not in placed]
+    if leftover:
+        groups.append(("Not located", None, leftover))
+    return groups
+
+
+# -------------------------------------------------------------------- app
+
 class RoVoice(Gtk.Window):
     def __init__(self) -> None:
-        super().__init__(title="rovoice")
-        self.set_default_size(460, 400)
-        self.set_border_width(12)
+        super().__init__(title="RoVoice")
+        self.get_style_context().add_class("rovoice")
+        self.set_icon_name(ICON_NAME)
+        if not Gtk.IconTheme.get_default().has_icon(ICON_NAME):
+            try:
+                self.set_icon_from_file(os.path.normpath(ICON_FILE))
+            except GLib.Error:
+                pass
+        self.set_default_size(430, 500)
         self.connect("destroy", Gtk.main_quit)
+
+        provider = Gtk.CssProvider()
+        provider.load_from_data(CSS)
+        Gtk.StyleContext.add_provider_for_screen(
+            Gdk.Screen.get_default(), provider,
+            Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
+        )
 
         self.recorder = Recorder()
         self.transcriber = stt.Transcriber()
         self.model_ready = False
         self.busy = False
-        self.scanning = False
-        self.sessions: list = []
         self.selected = None
         self.own_pid = os.getppid()
-        self.wmap = sessions.WindowMap()
+        self._signature = None
+        self._seconds = 0
+        self._tab_pos: dict[int, tuple[str, int]] = {}
 
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-        self.add(box)
-
-        top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        header = Gtk.Label(xalign=0)
-        header.set_markup("<b>Claude Code sessions</b>")
-        top.pack_start(header, True, True, 0)
-        self.scan_button = Gtk.Button(label="Find tabs")
-        self.scan_button.set_tooltip_text(
-            "Cycle through each terminal's tabs to discover which sessions "
-            "they hold. Visible while it runs."
-        )
-        self.scan_button.connect("clicked", self.on_scan)
-        top.pack_start(self.scan_button, False, False, 0)
-        box.pack_start(top, False, False, 0)
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.add(root)
+        root.pack_start(self._build_header(), False, False, 0)
 
         scroller = Gtk.ScrolledWindow()
         scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        scroller.set_min_content_height(200)
+        scroller.set_border_width(10)
         self.listbox = Gtk.ListBox()
+        self.listbox.get_style_context().add_class("sessions")
         self.listbox.set_selection_mode(Gtk.SelectionMode.SINGLE)
-        self.listbox.set_header_func(self._noop_header)
         self.listbox.connect("row-selected", self.on_row_selected)
         scroller.add(self.listbox)
-        box.pack_start(scroller, True, True, 0)
+        root.pack_start(scroller, True, True, 0)
 
-        self.meter = Gtk.LevelBar()
-        self.meter.set_min_value(0.0)
-        self.meter.set_max_value(1.0)
-        self.meter.set_sensitive(False)
-        box.pack_start(self.meter, False, False, 0)
-
-        self.status = Gtk.Label(xalign=0)
-        self.status.set_line_wrap(True)
-        box.pack_start(self.status, False, False, 0)
-
-        self.result = Gtk.Label(xalign=0)
-        self.result.set_line_wrap(True)
-        self.result.set_lines(3)
-        self.result.set_ellipsize(Pango.EllipsizeMode.END)
-        self.result.set_selectable(True)
-        box.pack_start(self.result, False, False, 0)
+        root.pack_start(self._build_footer(), False, False, 0)
 
         self.connect("key-press-event", self.on_key_press)
         self.connect("key-release-event", self.on_key_release)
 
-        self.set_status("Loading speech model…")
+        self.set_status("Loading speech model")
         threading.Thread(target=self._load_model, daemon=True).start()
-        self.refresh_sessions()
-        GLib.timeout_add(REFRESH_MS, self.refresh_sessions)
+        self.refresh(force=True)
+        GLib.timeout_add(REFRESH_MS, self.refresh)
         GLib.timeout_add(METER_MS, self._tick_meter)
+
+    def _build_header(self) -> Gtk.Widget:
+        bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        bar.set_border_width(12)
+
+        text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+        title = Gtk.Label(xalign=0, label="RoVoice")
+        title.get_style_context().add_class("brand")
+        text.pack_start(title, False, False, 0)
+        sub = Gtk.Label(xalign=0, label="Romanian dictation for Claude Code")
+        sub.get_style_context().add_class("brand-sub")
+        text.pack_start(sub, False, False, 0)
+        bar.pack_start(text, True, True, 0)
+
+        flag = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        flag.set_valign(Gtk.Align.CENTER)
+        for css in ("flag-b", "flag-y", "flag-r"):
+            stripe = Gtk.Box()
+            stripe.get_style_context().add_class(css)
+            flag.pack_start(stripe, False, False, 0)
+        bar.pack_start(flag, False, False, 0)
+        return bar
+
+    def _build_footer(self) -> Gtk.Widget:
+        footer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        footer.get_style_context().add_class("footer")
+        footer.set_border_width(12)
+
+        self.meter = Gtk.LevelBar()
+        self.meter.get_style_context().add_class("mic")
+        self.meter.set_min_value(0.0)
+        self.meter.set_max_value(1.0)
+        footer.pack_start(self.meter, False, False, 0)
+
+        self.status = Gtk.Label(xalign=0)
+        self.status.set_line_wrap(True)
+        footer.pack_start(self.status, False, False, 0)
+
+        self.result = Gtk.Label(xalign=0)
+        self.result.set_line_wrap(True)
+        self.result.set_lines(2)
+        self.result.set_ellipsize(Pango.EllipsizeMode.END)
+        self.result.set_selectable(True)
+        self.result.get_style_context().add_class("result")
+        footer.pack_start(self.result, False, False, 0)
+        return footer
 
     # ---------------------------------------------------------------- model
 
@@ -147,94 +267,60 @@ class RoVoice(Gtk.Window):
         try:
             self.transcriber.load()
             GLib.idle_add(self._model_loaded, None)
-        except Exception as exc:  # noqa: BLE001 - surfaced to the user verbatim
+        except Exception as exc:  # noqa: BLE001 - shown to the user verbatim
             GLib.idle_add(self._model_loaded, exc)
 
     def _model_loaded(self, error) -> bool:
         if error is None:
             self.model_ready = True
-            self.set_status("Ready. Hold Space to talk.")
+            self.set_ready()
         else:
-            self.set_status(f"Speech model failed to load: {error}")
+            self.set_status(f"Speech model failed: {error}", problem=True)
         return False
 
     # ------------------------------------------------------------- sessions
 
-    @staticmethod
-    def _noop_header(row, before) -> None:
-        """Group headings are rows of their own, so no separator func needed."""
-        return None
+    def refresh(self, force: bool = False) -> bool:
+        if self.busy or self.recorder.recording:
+            return True  # never reshuffle mid-utterance
 
-    def refresh_sessions(self, force: bool = False) -> bool:
-        if self.busy or self.recorder.recording or self.scanning:
-            return True  # never reshuffle the list mid-utterance
+        live = sessions.live_sessions(exclude_pid=self.own_pid)
+        layout = terminals.layout()
+        groups = build_groups(live, layout)
 
-        found = sessions.live_sessions(exclude_pid=self.own_pid)
-        wins = sessions.windows()
-        self.wmap.forget_missing(wins)
-        learned = self.wmap.observe(found, wins)
+        # Tab positions, so delivery can jump straight to the right tab.
+        by_title = {t: s for s in live for t in s.titles}
+        self._tab_pos = {
+            by_title[tab].pid: (term.wid, i)
+            for term in layout if term.wid
+            for i, tab in enumerate(term.tabs) if tab in by_title
+        }
 
-        groups = sessions.group_by_window(found, wins, self.wmap)
-        signature = [
-            (title, [(s.pid, s.display_title, s.status) for s in members])
-            for title, _, members in groups
-        ]
-        if not force and not learned and signature == getattr(self, "_signature", None):
+        signature = [(t, [(s.pid, s.display_title, s.status) for s in m])
+                     for t, _w, m in groups]
+        if not force and signature == self._signature:
             return True
         self._signature = signature
-        self.sessions = found
 
         keep = self.selected.pid if self.selected else _load_target().get("pid")
         for child in self.listbox.get_children():
             self.listbox.remove(child)
 
         target_row = None
-        for window_title, _wid, members in groups:
-            heading = Gtk.ListBoxRow()
-            heading.session = None
-            heading.set_selectable(False)
-            heading.set_activatable(False)
-            label = Gtk.Label(xalign=0)
-            # A terminal window is titled after whichever tab is in front, so
-            # the heading is prefixed to distinguish "the window currently
-            # showing X" from the session X itself.
-            prefix = "Terminal" if _wid else "Not located yet"
-            shown = f"{prefix}  ·  {window_title}" if _wid else prefix
-            label.set_markup(
-                f"<small><b>{GLib.markup_escape_text(shown)}</b>"
-                f"  ·  {len(members)} tab{'s' if len(members) != 1 else ''}</small>"
-            )
-            label.set_ellipsize(Pango.EllipsizeMode.END)
-            label.set_margin_top(8)
-            label.set_margin_bottom(2)
-            label.set_margin_start(4)
-            heading.add(label)
-            self.listbox.add(heading)
-
+        numbered = [g for g in groups if g[1]]
+        for title, wid, members in groups:
+            # A window is titled after whichever tab is in front, so using it
+            # as the group label repeats a row below and reads as if the
+            # group belonged to that one session. Number the terminals
+            # instead; the tabs inside identify which is which.
+            if wid:
+                index = numbered.index((title, wid, members)) + 1
+                heading = f"Terminal {index}" if len(numbered) > 1 else "Terminal"
+            else:
+                heading = title
+            self.listbox.add(self._group_heading(heading, wid, len(members)))
             for session in members:
-                row = Gtk.ListBoxRow()
-                row.session = session
-                line = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
-                line.set_border_width(6)
-                line.set_margin_start(12)
-
-                # Exactly what the terminal tab shows, so the two can be matched.
-                name = Gtk.Label(xalign=0)
-                name.set_markup(
-                    f"<b>{GLib.markup_escape_text(session.display_title)}</b>"
-                )
-                name.set_ellipsize(Pango.EllipsizeMode.END)
-                line.pack_start(name, False, False, 0)
-
-                detail = Gtk.Label(xalign=0)
-                detail.set_markup(
-                    f"<small>{GLib.markup_escape_text(session.project)}"
-                    f"  ·  {session.status}</small>"
-                )
-                detail.set_ellipsize(Pango.EllipsizeMode.END)
-                line.pack_start(detail, False, False, 0)
-
-                row.add(line)
+                row = self._session_row(session)
                 self.listbox.add(row)
                 if session.pid == keep:
                     target_row = row
@@ -242,108 +328,181 @@ class RoVoice(Gtk.Window):
         self.listbox.show_all()
         if target_row is not None:
             self.listbox.select_row(target_row)
-        elif not found:
-            self.set_status("No Claude Code sessions running.")
+        elif not live:
+            self.set_status("No Claude Code sessions running", problem=True)
         return True
 
-    def on_scan(self, _button) -> None:
-        """Walk each terminal's tabs so every session can be grouped."""
-        if self.scanning or self.busy or self.recorder.recording:
-            return
-        self.scanning = True
-        self.scan_button.set_sensitive(False)
-        self.set_status("Looking through terminal tabs…")
-        threading.Thread(target=self._scan_worker, daemon=True).start()
+    def _group_heading(self, title: str, wid: str | None, count: int) -> Gtk.ListBoxRow:
+        row = Gtk.ListBoxRow()
+        row.session = None
+        row.get_style_context().add_class("heading")
+        row.set_selectable(False)
+        row.set_activatable(False)
 
-    def _scan_worker(self) -> None:
-        found = 0
-        try:
-            live = sessions.live_sessions(exclude_pid=self.own_pid)
-            wins = sessions.windows()
-            terminals = {w.wid for s in live for w in sessions.candidate_windows(s, wins)}
-            by_title = {}
-            for session in live:
-                for title in session.titles:
-                    by_title.setdefault(title, session)
+        line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        label = Gtk.Label(xalign=0, label=title.upper())
+        label.get_style_context().add_class("group-head")
+        # No ellipsis: these labels are short ("Terminal 2"), and GTK was
+        # squeezing them to "TERMIN…" to give room to the widgets beside it.
+        label.set_ellipsize(Pango.EllipsizeMode.NONE)
+        line.pack_start(label, False, False, 0)
 
-            for wid in sorted(terminals):
-                try:
-                    for title in inject.scan_tabs(wid):
-                        session = by_title.get(title)
-                        if session is not None and self.wmap.remember(session, wid):
-                            found += 1
-                except inject.InjectError:
-                    continue
-        finally:
-            GLib.idle_add(self._scan_done, found)
+        count_label = Gtk.Label(
+            xalign=0, label=f"{count} tab{'s' if count != 1 else ''}")
+        count_label.get_style_context().add_class("group-count")
+        line.pack_start(count_label, True, True, 0)
 
-    def _scan_done(self, found: int) -> bool:
-        self.scanning = False
-        self.scan_button.set_sensitive(True)
-        self.set_status(
-            f"Located {found} session{'s' if found != 1 else ''}."
-            if found else "No new sessions located."
-        )
-        self.refresh_sessions(force=True)
-        return False
+        if wid:
+            add = Gtk.Button(label="+")
+            add.get_style_context().add_class("addtab")
+            add.set_tooltip_text("Open a new Claude Code tab in this terminal")
+            add.connect("clicked", self.on_add_tab, wid)
+            line.pack_start(add, False, False, 0)
+
+        row.add(line)
+        return row
+
+    def _session_row(self, session) -> Gtk.ListBoxRow:
+        row = Gtk.ListBoxRow()
+        row.session = session
+
+        line = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        name = Gtk.Label(xalign=0, label=session.display_title)
+        name.get_style_context().add_class("session-name")
+        name.set_ellipsize(Pango.EllipsizeMode.END)
+        line.pack_start(name, False, False, 0)
+
+        meta = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        project = Gtk.Label(xalign=0, label=session.project)
+        project.get_style_context().add_class("session-meta")
+        project.set_ellipsize(Pango.EllipsizeMode.END)
+        meta.pack_start(project, False, False, 0)
+
+        badge = Gtk.Label(xalign=0, label=session.status.upper())
+        badge.get_style_context().add_class(
+            BADGE.get(session.status, "badge-idle"))
+        meta.pack_end(badge, False, False, 0)
+        line.pack_start(meta, False, False, 0)
+
+        row.add(line)
+        return row
 
     def on_row_selected(self, _listbox, row) -> None:
         if row is None or getattr(row, "session", None) is None:
-            return  # group heading, not a session
+            return
         self.selected = row.session
         _save_target(self.selected)
         if self.model_ready:
-            self.set_status(f"Target: {self.selected.project}. Hold Space to talk.")
+            self.set_ready()
+
+    # ------------------------------------------------------------ new tab
+
+    def on_add_tab(self, _button, wid: str) -> None:
+        """Open a Claude Code tab in a terminal, then hand focus back.
+
+        Uses the gnome-terminal command line, not its D-Bus interface. Driving
+        that interface (Factory0/Exec/new-terminal) crashed
+        gnome-terminal-server during development, and one process owns every
+        window, so every session died with it.
+        """
+        self.set_status("Opening a new tab")
+        threading.Thread(target=self._add_tab_worker, args=(wid,),
+                         daemon=True).start()
+
+    def _add_tab_worker(self, wid: str) -> None:
+        mine = self.get_window().get_xid() if self.get_window() else None
+        try:
+            # --tab attaches to the active window, so the target must be in
+            # front for the moment the tab is created.
+            if not inject.activate(wid):
+                GLib.idle_add(self.set_status,
+                              "Could not reach that terminal", True)
+                return
+            subprocess.Popen(
+                ["gnome-terminal", "--tab", "--", "claude",
+                 "--dangerously-skip-permissions"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            GLib.timeout_add(1200, self._return_focus, mine)
+            GLib.idle_add(self.set_status, "New tab opened", False)
+        except OSError as exc:
+            GLib.idle_add(self.set_status, f"Could not open a tab: {exc}", True)
+
+    def _return_focus(self, xid) -> bool:
+        """Put focus back on this window so Space works without a click."""
+        if xid:
+            inject.activate(hex(xid))
+        GLib.idle_add(self.refresh, True)
+        return False
 
     # ------------------------------------------------------------ recording
 
     def on_key_press(self, _widget, event) -> bool:
-        if Gtk.accelerator_name(event.keyval, 0) != "space":
+        if Gdk.keyval_name(event.keyval) != "space":
             return False
         if self.recorder.recording or self.busy:
             return True  # key repeat while held, or a pipeline still running
         if not self.model_ready:
-            self.set_status("Still loading the speech model…")
+            self.set_status("Still loading the speech model")
             return True
         if self.selected is None:
-            self.set_status("Select a session first.")
+            self.set_status("Pick a session first", problem=True)
             return True
         try:
             self.recorder.start()
         except Exception as exc:  # noqa: BLE001
-            self.set_status(f"Microphone error: {exc}")
+            self.set_status(f"Microphone error: {exc}", problem=True)
             return True
-        self.meter.set_sensitive(True)
-        self.set_status(f"Listening… speak Romanian  →  {self.selected.project}")
+        self._seconds = 0
+        self.set_recording()
         return True
 
     def on_key_release(self, _widget, event) -> bool:
-        if Gtk.accelerator_name(event.keyval, 0) != "space":
+        if Gdk.keyval_name(event.keyval) != "space":
             return False
         if not self.recorder.recording:
             return True
-        peak = self.recorder.peak
-        wav = self.recorder.stop()
-        self.meter.set_value(0.0)
-        self.meter.set_sensitive(False)
 
-        if wav is None:
-            self.set_status("Too short — hold Space while you speak.")
-            return True
-        if peak < 0.02:
-            self.set_status("Almost no sound was recorded. Check the microphone.")
-            os.remove(wav)
-            return True
-
+        # recorder.stop() waits on the arecord process and its reader thread,
+        # up to two seconds. Doing that here would freeze the window at the
+        # exact moment the user lets go of the key, which reads as the app
+        # hanging. Hand the whole tail of the work to the worker thread.
         self.busy = True
-        self.set_status("Transcribing…")
-        threading.Thread(target=self._pipeline, args=(wav, self.selected),
+        self.meter.set_value(0.0)
+        self.meter.get_style_context().remove_class("hot")
+        self.set_status("Transcribing")
+        threading.Thread(target=self._finish_recording, args=(self.selected,),
                          daemon=True).start()
         return True
 
+    def _finish_recording(self, session) -> None:
+        peak = self.recorder.peak
+        wav = self.recorder.stop()
+
+        if wav is None:
+            GLib.idle_add(self._abort, "Too short — hold Space while you speak")
+            return
+        if peak < 0.02:
+            os.remove(wav)
+            GLib.idle_add(self._abort,
+                          "Almost no sound recorded — check the microphone")
+            return
+        self._pipeline(wav, session)
+
+    def _abort(self, message: str) -> bool:
+        self.busy = False
+        self.set_status(message, problem=True)
+        return False
+
     def _tick_meter(self) -> bool:
         if self.recorder.recording:
-            self.meter.set_value(self.recorder.level)
+            level = self.recorder.level
+            self.meter.set_value(level)
+            ctx = self.meter.get_style_context()
+            if level > 0.75:
+                ctx.add_class("hot")
+            else:
+                ctx.remove_class("hot")
         return True
 
     # ------------------------------------------------------------- pipeline
@@ -353,9 +512,9 @@ class RoVoice(Gtk.Window):
         try:
             romanian = self.transcriber.transcribe(wav)
             if not romanian.strip():
-                GLib.idle_add(self._done, session, None, None, "Nothing was said.")
+                GLib.idle_add(self._done, session, None, None, "Nothing was said")
                 return
-            GLib.idle_add(self.set_status, "Translating…")
+            GLib.idle_add(self.set_status, "Translating")
 
             try:
                 english = translate.translate(romanian)
@@ -364,18 +523,21 @@ class RoVoice(Gtk.Window):
                 # Claude reads Romanian. Delivering the original beats losing
                 # the utterance because the network blipped.
                 text = f"[RO] {romanian}"
-                GLib.idle_add(
-                    self.set_status, f"Translation failed ({exc}); pasting Romanian."
-                )
+                GLib.idle_add(self.set_status,
+                              f"Translation failed ({exc}) — pasting Romanian",
+                              True)
 
-            window = sessions.find_window(session)
-            if window is not None:
-                candidates = [window.wid]
+            # Where the accessibility tree last saw this tab, so the jump is
+            # one Alt+N rather than cycling tab by tab.
+            placed = self._tab_pos.get(session.pid)
+            if placed:
+                candidates, index = [placed[0]], placed[1]
             else:
-                # Session is in a background tab. Only search the terminal that
-                # actually hosts it — never other applications.
-                candidates = [w.wid for w in sessions.candidate_windows(session)]
-            error = self._deliver(text, session, candidates)
+                window = sessions.find_window(session)
+                index = None
+                candidates = ([window.wid] if window else
+                              [w.wid for w in sessions.candidate_windows(session)])
+            error = self._deliver(text, session, candidates, index)
             GLib.idle_add(self._done, session, romanian, english, error)
         except Exception as exc:  # noqa: BLE001 - reported, never swallowed
             GLib.idle_add(self._done, session, romanian, english, str(exc))
@@ -383,11 +545,13 @@ class RoVoice(Gtk.Window):
             if os.path.exists(wav):
                 os.remove(wav)
 
-    def _deliver(self, text: str, session, candidates: list[str]) -> str | None:
+    def _deliver(self, text: str, session, candidates: list[str],
+                 tab_index: int | None = None) -> str | None:
         last = None
         for wid in candidates:
             try:
-                inject.paste(text, wid, expect_titles=session.titles)
+                inject.paste(text, wid, expect_titles=session.titles,
+                             tab_index=tab_index)
                 return None
             except inject.InjectError as exc:
                 last = str(exc)
@@ -397,22 +561,49 @@ class RoVoice(Gtk.Window):
         self.busy = False
         _log(romanian or "", english, session.label() if session else "?", error)
         if error:
-            self.set_status(f"Not delivered: {error}")
+            self.set_status(f"Not delivered: {error}", problem=True)
         else:
-            self.set_status(f"Pasted into {session.project}. Press Enter there to send.")
+            self.set_status(f"Pasted into {session.project} — press Enter there")
         if english or romanian:
-            shown = english or romanian
-            self.result.set_markup(
-                f"<small>{GLib.markup_escape_text(shown)}</small>"
-            )
+            self.result.set_text(english or romanian)
         return False
 
-    def set_status(self, text: str) -> bool:
-        self.status.set_markup(f"<small>{GLib.markup_escape_text(text)}</small>")
+    # --------------------------------------------------------------- status
+
+    def set_status(self, text: str, problem: bool = False) -> bool:
+        ctx = self.status.get_style_context()
+        for css in ("hint", "problem", "recording"):
+            ctx.remove_class(css)
+        ctx.add_class("problem" if problem else "hint")
+        self.status.set_text(text)
         return False
+
+    def set_ready(self) -> None:
+        ctx = self.status.get_style_context()
+        for css in ("problem", "recording"):
+            ctx.remove_class(css)
+        ctx.add_class("hint")
+        target = self.selected.display_title if self.selected else "a session"
+        self.status.set_markup(
+            f"Hold <span weight='bold' color='#eef1f7'>SPACE</span> and speak "
+            f"Romanian  →  {GLib.markup_escape_text(target)}"
+        )
+
+    def set_recording(self) -> None:
+        ctx = self.status.get_style_context()
+        for css in ("hint", "problem"):
+            ctx.remove_class(css)
+        ctx.add_class("recording")
+        self.status.set_text("Listening — release Space when you are done")
 
 
 def main() -> None:
+    # WM_CLASS is what the dock matches against StartupWMClass in the .desktop
+    # file. Left alone it becomes "app.py" and GNOME shows a generic icon.
+    GLib.set_prgname(ICON_NAME)
+    GLib.set_application_name("RoVoice")
+    Gtk.Window.set_default_icon_name(ICON_NAME)
+
     win = RoVoice()
     win.show_all()
     Gtk.main()

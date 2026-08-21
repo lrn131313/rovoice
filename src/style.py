@@ -1,0 +1,169 @@
+"""Visual styling for the app.
+
+Kept apart from behaviour so the interface can be adjusted without touching
+the pipeline. Colours are fixed rather than inherited from the system theme,
+because the window is small, glanced at mid-sentence, and needs the recording
+state readable at a glance.
+"""
+
+CSS = b"""
+window.rovoice {
+  background: #14161b;
+}
+
+/* ---------- header ---------- */
+
+.brand {
+  font-size: 15px;
+  font-weight: 700;
+  color: #eef1f7;
+}
+
+.brand-sub {
+  font-size: 11px;
+  color: #79839a;
+}
+
+/* ---------- terminal groups ---------- */
+
+.group-head {
+  font-size: 10px;
+  font-weight: 700;
+  color: #79839a;
+  letter-spacing: 1.2px;
+}
+
+.group-count {
+  font-size: 10px;
+  color: #5c6478;
+}
+
+.addtab {
+  min-width: 26px;
+  min-height: 26px;
+  padding: 0;
+  border-radius: 7px;
+  background: #2f8f5b;
+  border: 1px solid #3fae70;
+  color: #ffffff;
+  font-size: 15px;
+  font-weight: 700;
+  text-shadow: none;
+}
+
+.addtab:hover {
+  background: #3fae70;
+  border-color: #55c98a;
+}
+
+.addtab:active {
+  background: #26744a;
+}
+
+/* ---------- session rows ---------- */
+
+list.sessions {
+  background: transparent;
+}
+
+list.sessions > row {
+  background: #1a1e26;
+  border: 1px solid #232833;
+  border-radius: 10px;
+  margin: 3px 0px;
+  padding: 9px 11px;
+}
+
+list.sessions > row:hover {
+  background: #1f242e;
+  border-color: #2f3644;
+}
+
+list.sessions > row:selected {
+  background: #223026;
+  border-color: #3f7d5c;
+}
+
+list.sessions > row.heading,
+list.sessions > row.heading:hover {
+  background: transparent;
+  border: none;
+  padding: 12px 2px 2px 2px;
+  margin: 0px;
+}
+
+.session-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: #dfe4ee;
+}
+
+row:selected .session-name {
+  color: #a6e9c1;
+}
+
+.session-meta {
+  font-size: 11px;
+  color: #79839a;
+}
+
+.badge-busy   { color: #e8b84b; font-size: 10px; font-weight: 700; }
+.badge-idle   { color: #6f7a90; font-size: 10px; font-weight: 700; }
+.badge-shell  { color: #6ba8e8; font-size: 10px; font-weight: 700; }
+.badge-wait   { color: #d98452; font-size: 10px; font-weight: 700; }
+
+/* ---------- footer ---------- */
+
+.footer {
+  background: #1a1e26;
+  border-top: 1px solid #232833;
+}
+
+levelbar.mic block.filled {
+  background: #4fbe86;
+  border-radius: 2px;
+  min-height: 5px;
+}
+
+levelbar.mic block.empty {
+  background: #232833;
+  border-radius: 2px;
+  min-height: 5px;
+}
+
+levelbar.mic.hot block.filled {
+  background: #e0603f;
+}
+
+.hint {
+  font-size: 12px;
+  color: #9aa4ba;
+}
+
+.hint-key {
+  font-size: 12px;
+  font-weight: 700;
+  color: #eef1f7;
+}
+
+.recording {
+  font-size: 12px;
+  font-weight: 700;
+  color: #ff7a5c;
+}
+
+.problem {
+  font-size: 12px;
+  color: #e0603f;
+}
+
+.result {
+  font-size: 11px;
+  color: #8d97ad;
+}
+
+/* Romanian tricolour, the one flourish in the window */
+.flag-b { background: #002B7F; min-height: 3px; min-width: 14px; }
+.flag-y { background: #FCD116; min-height: 3px; min-width: 14px; }
+.flag-r { background: #CE1126; min-height: 3px; min-width: 14px; }
+"""

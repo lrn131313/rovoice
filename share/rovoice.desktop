@@ -1,10 +1,12 @@
 [Desktop Entry]
 Type=Application
-Name=rovoice
+Name=RoVoice
 GenericName=Romanian dictation for Claude Code
 Comment=Hold Space, speak Romanian, get English in a Claude Code prompt
 Exec=/home/lrn/Projects/Infrastructure/speech-to-text-ro-en/bin/rovoice
-Icon=/home/lrn/Projects/Infrastructure/speech-to-text-ro-en/share/rovoice.svg
+Icon=rovoice
 Terminal=false
 Categories=Utility;Accessibility;
+Keywords=dictation;voice;romanian;claude;speech;
 StartupNotify=true
+StartupWMClass=rovoice

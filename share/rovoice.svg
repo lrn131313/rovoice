@@ -1,10 +1,31 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
-  <rect width="64" height="64" rx="14" fill="#1f2430"/>
-  <path d="M32 14a6 6 0 0 1 6 6v12a6 6 0 0 1-12 0V20a6 6 0 0 1 6-6z" fill="#e8ebf2"/>
-  <path d="M22 30v2a10 10 0 0 0 20 0v-2" fill="none" stroke="#e8ebf2"
-        stroke-width="3.5" stroke-linecap="round"/>
-  <path d="M32 42v6" fill="none" stroke="#e8ebf2" stroke-width="3.5"
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2b3245"/>
+      <stop offset="1" stop-color="#171b26"/>
+    </linearGradient>
+    <linearGradient id="mic" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#c9d2e3"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="128" height="128" rx="28" fill="url(#bg)"/>
+
+  <!-- microphone capsule -->
+  <rect x="52" y="26" width="24" height="46" rx="12" fill="url(#mic)"/>
+  <!-- cradle -->
+  <path d="M40 60v4a24 24 0 0 0 48 0v-4" fill="none" stroke="url(#mic)"
+        stroke-width="7" stroke-linecap="round"/>
+  <!-- stem -->
+  <path d="M64 88v10" fill="none" stroke="url(#mic)" stroke-width="7"
         stroke-linecap="round"/>
-  <text x="32" y="58" font-family="monospace" font-size="9" font-weight="bold"
-        text-anchor="middle" fill="#7dd3a0">RO</text>
+
+  <!-- Romanian tricolour: the language this exists for -->
+  <g>
+    <rect x="38" y="104" width="17.3" height="7" rx="3.5" fill="#002B7F"/>
+    <rect x="55.3" y="104" width="17.4" height="7" fill="#FCD116"/>
+    <rect x="72.7" y="104" width="17.3" height="7" rx="3.5" fill="#CE1126"/>
+    <rect x="55.3" y="104" width="17.4" height="7" fill="#FCD116"/>
+  </g>
 </svg>
