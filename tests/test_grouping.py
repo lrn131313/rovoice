@@ -136,3 +136,29 @@ class TestFreshSessionPlacement:
         layout = [TerminalWindow(title="alpha",
                                  tabs=["alpha", "Claude Code"], wid="0x1")]
         assert app.resolve_tabs(live, layout) == {1: ("0x1", 0)}
+
+
+class TestNewlyArrived:
+    """After +, the session just started is the one to talk to."""
+
+    def test_finds_the_session_started_in_that_folder(self):
+        live = [sess(2, "new", cwd="/home/lrn/Desktop"),
+                sess(1, "old", cwd="/home/lrn")]
+        assert app.newly_arrived(live, "/home/lrn/Desktop", {1}).pid == 2
+
+    def test_ignores_a_session_that_was_already_there(self):
+        """Pressing + on a folder that already has a session must not grab it."""
+        live = [sess(1, "old", cwd="/home/lrn/Desktop")]
+        assert app.newly_arrived(live, "/home/lrn/Desktop", {1}) is None
+
+    def test_ignores_a_new_session_in_a_different_folder(self):
+        live = [sess(2, "elsewhere", cwd="/home/lrn/Projects")]
+        assert app.newly_arrived(live, "/home/lrn/Desktop", {1}) is None
+
+    def test_none_until_the_session_registers(self):
+        assert app.newly_arrived([], "/home/lrn/Desktop", {1}) is None
+
+    def test_second_press_on_the_same_folder_picks_the_second_session(self):
+        live = [sess(3, "second", cwd="/home/lrn/Desktop"),
+                sess(2, "first", cwd="/home/lrn/Desktop")]
+        assert app.newly_arrived(live, "/home/lrn/Desktop", {1, 2}).pid == 3

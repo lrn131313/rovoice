@@ -162,6 +162,25 @@ def clean_environment(env: dict | None = None) -> dict:
     return {k: v for k, v in source.items() if not k.upper().startswith("CLAUDE")}
 
 
+def newly_arrived(live: list, folder: str, known_pids: set) -> object | None:
+    """The session that has appeared in `folder` since the snapshot, if any.
+
+    Matched on the working directory as well as the pid, so pressing + twice
+    in a row cannot select the wrong one. Sessions arrive newest first, which
+    is the right answer when a folder somehow gains two at once.
+    """
+    target = os.path.realpath(folder)
+    for session in live:
+        if session.pid in known_pids:
+            continue
+        try:
+            if os.path.realpath(session.cwd) == target:
+                return session
+        except OSError:
+            continue
+    return None
+
+
 def close_session(pid: int) -> bool:
     """Ask a Claude Code session to exit.
 
@@ -395,6 +414,8 @@ class RoVoice(Gtk.Window):
         self.set_status("Loading speech model")
         threading.Thread(target=self._load_model, daemon=True).start()
         self._scanning = False
+        self.sessions = []
+        self._await_session = None
         self.refresh(force=True)
         GLib.timeout_add(REFRESH_MS, self.refresh)
         GLib.timeout_add(METER_MS, self._tick_meter)
@@ -448,7 +469,7 @@ class RoVoice(Gtk.Window):
         return bar
 
     def on_sync(self, _button) -> None:
-        before = len(self.sessions) if hasattr(self, "sessions") else 0
+        before = len(self.sessions)
         self.refresh(force=True)
         now = len(self.sessions)
         if now > before:
@@ -581,6 +602,12 @@ class RoVoice(Gtk.Window):
         self.sessions = live
 
         keep = self.selected.pid if self.selected else _load_target().get("pid")
+        if self._await_session:
+            folder, known = self._await_session
+            arrived = newly_arrived(live, folder, known)
+            if arrived is not None:
+                keep = arrived.pid
+                self._await_session = None
         for child in self.listbox.get_children():
             self.listbox.remove(child)
 
@@ -725,8 +752,25 @@ class RoVoice(Gtk.Window):
         # at a question instead of arriving ready to dictate into.
         trust_folder(folder)
         self.set_status(f"Starting Claude Code in {os.path.basename(folder)}")
+        # A session started deliberately is the one the user means to talk to,
+        # so hand it the selection as soon as it registers. Snapshot the pids
+        # first: that is what tells the new session apart from the ones that
+        # were already there.
+        self._await_session = (folder, {s.pid for s in self.sessions})
+        GLib.timeout_add(30000, self._give_up_waiting, folder)
         threading.Thread(target=self._add_tab_worker, args=(wid, folder),
                          daemon=True).start()
+
+    def _give_up_waiting(self, folder: str) -> bool:
+        """Stop expecting a session that never registered.
+
+        Without this a failed start would leave the app ready to hijack the
+        selection much later, whenever something happened to appear in that
+        folder.
+        """
+        if self._await_session and self._await_session[0] == folder:
+            self._await_session = None
+        return False
 
     def _choose_folder(self) -> str | None:
         dialog = Gtk.FileChooserDialog(
@@ -787,6 +831,7 @@ class RoVoice(Gtk.Window):
                           f"Claude Code starting in {os.path.basename(folder)}")
         except OSError as exc:
             GLib.idle_add(self.set_status, f"Could not open a tab: {exc}", True)
+            GLib.idle_add(self._give_up_waiting, folder)
 
     def _return_focus(self, xid) -> bool:
         """Put focus back on this window so Space works without a click."""
