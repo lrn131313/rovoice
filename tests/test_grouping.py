@@ -1,0 +1,115 @@
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+
+import app  # noqa: E402
+from sessions import Session  # noqa: E402
+from terminals import TerminalWindow  # noqa: E402
+
+
+def sess(pid, name, ai=None, source="derived", cwd="/home/lrn"):
+    return Session(pid=pid, session_id=f"s{pid}", name=name, cwd=cwd,
+                   status="idle", ai_title=ai, name_source=source)
+
+
+class TestResolveTabs:
+    def test_maps_each_session_to_its_tab_index(self):
+        live = [sess(1, "a", "alpha"), sess(2, "b", "bravo")]
+        layout = [TerminalWindow(title="alpha", tabs=["alpha", "bravo"], wid="0x1")]
+        assert app.resolve_tabs(live, layout) == {1: ("0x1", 0), 2: ("0x1", 1)}
+
+    def test_duplicate_titles_are_separated_by_position(self):
+        """Two sessions can genuinely share an aiTitle.
+
+        Mapping a title to a single session dropped the second one out of its
+        terminal group entirely and left it unreachable.
+        """
+        live = [sess(1, "x", "Ubuntu ISO download"),
+                sess(2, "y", "Ubuntu ISO download")]
+        layout = [TerminalWindow(
+            title="Ubuntu ISO download",
+            tabs=["Ubuntu ISO download", "Ubuntu ISO download"], wid="0x1")]
+        assert app.resolve_tabs(live, layout) == {1: ("0x1", 0), 2: ("0x1", 1)}
+
+    def test_sessions_split_across_two_windows(self):
+        live = [sess(1, "a", "alpha"), sess(2, "b", "bravo")]
+        layout = [TerminalWindow(title="alpha", tabs=["alpha"], wid="0x1"),
+                  TerminalWindow(title="bravo", tabs=["bravo"], wid="0x2")]
+        assert app.resolve_tabs(live, layout) == {1: ("0x1", 0), 2: ("0x2", 0)}
+
+    def test_window_without_an_id_is_skipped(self):
+        live = [sess(1, "a", "alpha")]
+        layout = [TerminalWindow(title="alpha", tabs=["alpha"], wid=None)]
+        assert app.resolve_tabs(live, layout) == {}
+
+    def test_unmatched_session_is_not_placed(self):
+        live = [sess(1, "a", "alpha"), sess(2, "b", "bravo")]
+        layout = [TerminalWindow(title="alpha", tabs=["alpha"], wid="0x1")]
+        assert 2 not in app.resolve_tabs(live, layout)
+
+
+class TestBuildGroups:
+    def test_groups_follow_tab_order(self):
+        live = [sess(2, "b", "bravo"), sess(1, "a", "alpha")]
+        layout = [TerminalWindow(title="alpha", tabs=["alpha", "bravo"], wid="0x1")]
+        groups = app.build_groups(live, layout)
+        assert [s.pid for s in groups[0][2]] == [1, 2]
+
+    def test_unplaced_sessions_still_appear(self):
+        """A session with no visible tab must stay selectable, not vanish."""
+        live = [sess(1, "a", "alpha"), sess(9, "ghost", "nowhere")]
+        layout = [TerminalWindow(title="alpha", tabs=["alpha"], wid="0x1")]
+        groups = app.build_groups(live, layout)
+        assert groups[-1][0] == "Not located"
+        assert [s.pid for s in groups[-1][2]] == [9]
+
+    def test_no_leftover_group_when_all_placed(self):
+        live = [sess(1, "a", "alpha")]
+        layout = [TerminalWindow(title="alpha", tabs=["alpha"], wid="0x1")]
+        assert all(g[0] != "Not located" for g in app.build_groups(live, layout))
+
+
+class TestTrustFolder:
+    """Pre-accepting the trust prompt, so a new tab is ready to dictate into."""
+
+    def _config(self, tmp_path, monkeypatch, payload):
+        import json
+        path = tmp_path / "claude.json"
+        path.write_text(json.dumps(payload))
+        monkeypatch.setattr(app, "CLAUDE_CONFIG", str(path))
+        return path
+
+    def test_marks_a_new_folder_trusted(self, tmp_path, monkeypatch):
+        import json
+        path = self._config(tmp_path, monkeypatch, {"projects": {}})
+        assert app.trust_folder("/tmp") is True
+        saved = json.loads(path.read_text())
+        assert saved["projects"]["/tmp"]["hasTrustDialogAccepted"] is True
+
+    def test_preserves_everything_else(self, tmp_path, monkeypatch):
+        import json
+        path = self._config(tmp_path, monkeypatch, {
+            "projects": {"/other": {"hasTrustDialogAccepted": True, "n": 5}},
+            "unrelatedTopLevelKey": "keep me",
+        })
+        app.trust_folder("/tmp")
+        saved = json.loads(path.read_text())
+        assert saved["unrelatedTopLevelKey"] == "keep me"
+        assert saved["projects"]["/other"] == {"hasTrustDialogAccepted": True, "n": 5}
+
+    def test_keeps_existing_project_settings(self, tmp_path, monkeypatch):
+        import json
+        path = self._config(tmp_path, monkeypatch,
+                            {"projects": {"/tmp": {"someSetting": 42}}})
+        app.trust_folder("/tmp")
+        saved = json.loads(path.read_text())
+        assert saved["projects"]["/tmp"]["someSetting"] == 42
+        assert saved["projects"]["/tmp"]["hasTrustDialogAccepted"] is True
+
+    def test_unreadable_config_is_reported_not_overwritten(self, tmp_path, monkeypatch):
+        path = tmp_path / "claude.json"
+        path.write_text("{ this is not json")
+        monkeypatch.setattr(app, "CLAUDE_CONFIG", str(path))
+        assert app.trust_folder("/tmp") is False
+        assert path.read_text() == "{ this is not json"

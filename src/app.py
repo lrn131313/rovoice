@@ -36,6 +36,7 @@ from style import CSS  # noqa: E402
 
 HISTORY = os.path.expanduser("~/.local/share/rovoice/history.jsonl")
 STATE = os.path.expanduser("~/.local/state/rovoice/target.json")
+RECENTS = os.path.expanduser("~/.local/state/rovoice/recent-folders.json")
 CONFIG = os.path.expanduser("~/.config/rovoice/config.json")
 ICON_NAME = "rovoice"
 ICON_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
@@ -125,7 +126,133 @@ def _load_target() -> dict:
         return {}
 
 
+def load_recents() -> list[str]:
+    """Folders recently used to start a session, newest first."""
+    try:
+        with open(RECENTS) as fh:
+            data = json.load(fh)
+    except (OSError, json.JSONDecodeError):
+        return []
+    if not isinstance(data, list):
+        return []
+    return [p for p in data if isinstance(p, str) and os.path.isdir(p)]
+
+
+def remember_folder(path: str, keep: int = 8) -> None:
+    ordered = [path] + [p for p in load_recents() if p != path]
+    os.makedirs(os.path.dirname(RECENTS), exist_ok=True)
+    try:
+        with open(RECENTS, "w") as fh:
+            json.dump(ordered[:keep], fh, indent=2)
+    except OSError:
+        pass
+
+
+CLAUDE_CONFIG = os.path.expanduser("~/.claude.json")
+
+
+def trust_folder(path: str) -> bool:
+    """Pre-accept Claude Code's trust prompt for one folder.
+
+    Claude Code asks "is this a project you trust?" the first time it opens a
+    directory, and will not register the session until answered — which leaves
+    a tab sitting at a prompt instead of ready to dictate into.
+
+    Only ever called for a folder the user picked in the file chooser, which
+    is the same deliberate act the prompt is asking them to confirm. It is not
+    applied to anything else.
+
+    The config file is also written by running Claude Code sessions, so the
+    read-modify-write window is kept short and the replacement is atomic.
+    """
+    path = os.path.realpath(path)
+    try:
+        with open(CLAUDE_CONFIG) as fh:
+            config = json.load(fh)
+    except (OSError, json.JSONDecodeError):
+        return False
+
+    projects = config.setdefault("projects", {})
+    if not isinstance(projects, dict):
+        return False
+    entry = projects.get(path)
+    if not isinstance(entry, dict):
+        entry = {}
+        projects[path] = entry
+    if entry.get("hasTrustDialogAccepted") is True:
+        return True
+    entry["hasTrustDialogAccepted"] = True
+
+    tmp = CLAUDE_CONFIG + ".rovoice.tmp"
+    try:
+        with open(tmp, "w") as fh:
+            json.dump(config, fh, indent=2)
+        with open(tmp) as fh:  # never replace the real file with junk
+            json.load(fh)
+        os.replace(tmp, CLAUDE_CONFIG)
+        return True
+    except (OSError, json.JSONDecodeError):
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        return False
+
+
+def folder_suggestions(_unused=None) -> list[str]:
+    """Shortcut folders for the picker: recent choices, then live projects.
+
+    Deduplicated and ordered so the most likely choice is nearest the top.
+    """
+    out: list[str] = []
+    for path in load_recents():
+        if path not in out:
+            out.append(path)
+    for session in sessions.live_sessions():
+        if os.path.isdir(session.cwd) and session.cwd not in out:
+            out.append(session.cwd)
+    for path in (os.path.expanduser("~/Projects"), os.path.expanduser("~")):
+        if os.path.isdir(path) and path not in out:
+            out.append(path)
+    return out
+
+
 # --------------------------------------------------------------- grouping
+
+def _title_pool(live: list) -> dict[str, list]:
+    """Title to every session that could be displaying it, in order.
+
+    Two sessions genuinely can share a title — the same conversation topic
+    opened twice produces the same aiTitle. Mapping a title to a single
+    session dropped the second one out of its terminal group entirely.
+    """
+    pool: dict[str, list] = {}
+    for session in live:
+        for title in session.titles:
+            pool.setdefault(title, []).append(session)
+    return pool
+
+
+def resolve_tabs(live: list, layout: list) -> dict[int, tuple[str, int]]:
+    """Where each session sits: pid -> (window id, tab index).
+
+    Tabs are walked left to right and each claims the next unclaimed session
+    carrying that title, so duplicates are separated by position — the one
+    piece of information that is never ambiguous.
+    """
+    pool = _title_pool(live)
+    taken: set[int] = set()
+    placed: dict[int, tuple[str, int]] = {}
+
+    for terminal in layout:
+        if not terminal.wid:
+            continue
+        for index, tab in enumerate(terminal.tabs):
+            for session in pool.get(tab, []):
+                if session.pid not in taken:
+                    placed[session.pid] = (terminal.wid, index)
+                    taken.add(session.pid)
+                    break
+    return placed
+
 
 def build_groups(live: list, layout: list) -> list[tuple[str, str | None, list]]:
     """Sessions arranged under the terminal window holding them.
@@ -134,21 +261,16 @@ def build_groups(live: list, layout: list) -> list[tuple[str, str | None, list]]
     bar left to right. Sessions in no known window still appear, so they stay
     reachable.
     """
-    by_title = {}
-    for session in live:
-        for title in session.titles:
-            by_title.setdefault(title, session)
+    placed = resolve_tabs(live, layout)
+    by_pid = {s.pid: s for s in live}
 
     groups: list[tuple[str, str | None, list]] = []
-    placed: set[int] = set()
-
     for terminal in layout:
-        members = []
-        for tab in terminal.tabs:
-            session = by_title.get(tab)
-            if session is not None and session.pid not in placed:
-                members.append(session)
-                placed.add(session.pid)
+        if not terminal.wid:
+            continue
+        members = [by_pid[pid] for pid, (wid, _i) in
+                   sorted(placed.items(), key=lambda kv: kv[1][1])
+                   if wid == terminal.wid and pid in by_pid]
         if members:
             groups.append((terminal.title, terminal.wid, members))
 
@@ -289,12 +411,9 @@ class RoVoice(Gtk.Window):
         groups = build_groups(live, layout)
 
         # Tab positions, so delivery can jump straight to the right tab.
-        by_title = {t: s for s in live for t in s.titles}
-        self._tab_pos = {
-            by_title[tab].pid: (term.wid, i)
-            for term in layout if term.wid
-            for i, tab in enumerate(term.tabs) if tab in by_title
-        }
+        # Shares resolve_tabs with the grouping, so the list the user sees and
+        # the tab text is sent to can never disagree.
+        self._tab_pos = resolve_tabs(live, layout)
 
         signature = [(t, [(s.pid, s.display_title, s.status) for s in m])
                      for t, _w, m in groups]
@@ -398,18 +517,57 @@ class RoVoice(Gtk.Window):
     # ------------------------------------------------------------ new tab
 
     def on_add_tab(self, _button, wid: str) -> None:
+        """Pick a folder, then start a Claude Code session there in a new tab."""
+        folder = self._choose_folder()
+        if folder is None:
+            return
+        remember_folder(folder)
+        # Answer the trust prompt ahead of time, otherwise the new tab stops
+        # at a question instead of arriving ready to dictate into.
+        trust_folder(folder)
+        self.set_status(f"Starting Claude Code in {os.path.basename(folder)}")
+        threading.Thread(target=self._add_tab_worker, args=(wid, folder),
+                         daemon=True).start()
+
+    def _choose_folder(self) -> str | None:
+        dialog = Gtk.FileChooserDialog(
+            title="Start Claude Code in…", parent=self,
+            action=Gtk.FileChooserAction.SELECT_FOLDER,
+        )
+        dialog.add_buttons("Cancel", Gtk.ResponseType.CANCEL,
+                           "Start here", Gtk.ResponseType.OK)
+        dialog.set_default_response(Gtk.ResponseType.OK)
+
+        # Folders already in use are the ones most likely wanted again.
+        for path in folder_suggestions():
+            try:
+                dialog.add_shortcut_folder(path)
+            except GLib.Error:
+                pass
+
+        recents = load_recents()
+        start = recents[0] if recents else os.path.expanduser("~/Projects")
+        if os.path.isdir(start):
+            dialog.set_current_folder(start)
+
+        chosen = None
+        if dialog.run() == Gtk.ResponseType.OK:
+            chosen = dialog.get_filename()
+        dialog.destroy()
+        return chosen
+
+    def _add_tab_worker(self, wid: str, folder: str) -> None:
         """Open a Claude Code tab in a terminal, then hand focus back.
 
         Uses the gnome-terminal command line, not its D-Bus interface. Driving
         that interface (Factory0/Exec/new-terminal) crashed
         gnome-terminal-server during development, and one process owns every
         window, so every session died with it.
-        """
-        self.set_status("Opening a new tab")
-        threading.Thread(target=self._add_tab_worker, args=(wid,),
-                         daemon=True).start()
 
-    def _add_tab_worker(self, wid: str) -> None:
+        --working-directory is what makes the session indistinguishable from
+        one started by hand: Claude Code records that cwd, so `claude
+        --resume` run in the same folder lists it.
+        """
         mine = self.get_window().get_xid() if self.get_window() else None
         try:
             # --tab attaches to the active window, so the target must be in
@@ -419,12 +577,14 @@ class RoVoice(Gtk.Window):
                               "Could not reach that terminal", True)
                 return
             subprocess.Popen(
-                ["gnome-terminal", "--tab", "--", "claude",
-                 "--dangerously-skip-permissions"],
+                ["gnome-terminal", "--tab",
+                 f"--working-directory={folder}",
+                 "--", "claude", "--dangerously-skip-permissions"],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             )
-            GLib.timeout_add(1200, self._return_focus, mine)
-            GLib.idle_add(self.set_status, "New tab opened", False)
+            GLib.timeout_add(1500, self._return_focus, mine)
+            GLib.idle_add(self.set_status,
+                          f"Claude Code starting in {os.path.basename(folder)}")
         except OSError as exc:
             GLib.idle_add(self.set_status, f"Could not open a tab: {exc}", True)
 
