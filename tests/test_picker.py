@@ -127,3 +127,25 @@ class TestSelectionThenResume:
         dialog.all_list.unselect_all()
         dialog._on_response(dialog, Gtk.ResponseType.OK)
         assert dialog.result is None
+
+
+class TestSelectionIsVisible:
+    """A single click must not look like the dialog ignored it."""
+
+    def test_selecting_says_what_to_do_next(self, dialog):
+        dialog.all_list.select_row(rows_of(dialog.all_list)[0])
+        settle()
+        assert "Resume" in dialog.status.get_text()
+
+    def test_the_conversation_is_named(self, dialog):
+        dialog.all_list.select_row(rows_of(dialog.all_list)[0])
+        settle()
+        assert "Old work" in dialog.status.get_text()
+
+    def test_clearing_the_selection_restores_the_count(self, dialog):
+        listbox = dialog.all_list
+        listbox.select_row(rows_of(listbox)[0])
+        settle()
+        listbox.unselect_all()
+        settle()
+        assert "conversation" in dialog.status.get_text()

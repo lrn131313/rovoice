@@ -413,8 +413,15 @@ class ConversationPicker(Gtk.Dialog):
     def _on_row_selected(self, listbox, row) -> None:
         if row is not None and listbox is not self._active_list():
             return
-        self.resume_button.set_sensitive(
-            row is not None and getattr(row, "conversation", None) is not None)
+        conversation = getattr(row, "conversation", None) if row else None
+        self.resume_button.set_sensitive(conversation is not None)
+        # Say what a click just did. A single click only selects, and without
+        # this the dialog looks like it ignored the click entirely.
+        if conversation is None:
+            self._report()
+        else:
+            self.status.set_text(
+                f"{conversation.title} — press Resume, or double-click")
 
     def _on_click(self, listbox, event) -> bool:
         """Open on a double click. A single click only selects.
