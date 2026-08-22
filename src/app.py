@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import signal
 import subprocess
 import threading
@@ -205,6 +206,20 @@ def terminal_command(folder: str, resume_id: str | None = None,
         launch.append("--tab")
     launch.append(f"--working-directory={folder}")
     return launch + ["--"] + claude
+
+
+def shell_command(folder: str, resume_id: str | None = None) -> str:
+    """What to type into a freshly opened tab.
+
+    A new tab starts in the home directory rather than inheriting anything, so
+    the cd is not optional. Quoted, because real project folders here contain
+    spaces — "BASE o1 sniper" among them.
+    """
+    parts = ["cd", shlex.quote(folder), "&&",
+             "claude", "--dangerously-skip-permissions"]
+    if resume_id:
+        parts += ["-r", shlex.quote(resume_id)]
+    return " ".join(parts)
 
 
 def newly_arrived(live: list, folder: str, known_pids: set,
@@ -976,18 +991,14 @@ class RoVoice(Gtk.Window):
         """
         mine = self.get_window().get_xid() if self.get_window() else None
         try:
-            # --tab attaches to the active window, so the target must be in
-            # front for the moment the tab is created. A window of its own
-            # needs no target and nothing brought forward.
-            if wid is not None and not inject.activate(wid):
-                GLib.idle_add(self.set_status,
-                              "Could not reach that terminal", True)
+            if wid is None:
+                subprocess.Popen(
+                    terminal_command(folder, resume_id, new_window=True),
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    env=clean_environment(),
+                )
+            elif not self._open_in(wid, folder, resume_id):
                 return
-            subprocess.Popen(
-                terminal_command(folder, resume_id, new_window=wid is None),
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                env=clean_environment(),
-            )
             GLib.timeout_add(1500, self._return_focus, mine)
             GLib.idle_add(
                 self.set_status,
@@ -996,6 +1007,30 @@ class RoVoice(Gtk.Window):
         except OSError as exc:
             GLib.idle_add(self.set_status, f"Could not open a tab: {exc}", True)
             GLib.idle_add(self._give_up_waiting, folder)
+
+    def _open_in(self, wid: str, folder: str,
+                 resume_id: str | None) -> bool:
+        """Start a session as a tab of one particular window.
+
+        Not `gnome-terminal --tab`: that cannot be aimed. Measured with focus
+        confirmed on a chosen window and delays of 0, 0.5 and 1.0s, the tab
+        landed in a different window every time. The window's own new-tab
+        shortcut is the only thing that puts a tab where it was asked for.
+
+        Nothing is typed until the tab is confirmed present, so a shortcut
+        that silently did nothing cannot leave a command line in whatever
+        window happened to be in front.
+        """
+        if not inject.open_tab(wid):
+            GLib.idle_add(self.set_status,
+                          "Could not open a tab in that terminal", True)
+            return False
+        if not inject.type_command(wid, shell_command(folder, resume_id)):
+            GLib.idle_add(self.set_status,
+                          "That terminal lost focus before it could start",
+                          True)
+            return False
+        return True
 
     def _return_focus(self, xid) -> bool:
         """Put focus back on this window so Space works without a click."""

@@ -65,7 +65,8 @@ def accel_to_xdotool(accel: str) -> str | None:
 
 def terminal_bindings() -> dict[str, str]:
     """The user's configured terminal shortcuts, in xdotool syntax."""
-    defaults = {"paste": "ctrl+shift+v", "next-tab": "ctrl+Page_Down"}
+    defaults = {"paste": "ctrl+shift+v", "next-tab": "ctrl+Page_Down",
+                "new-tab": "ctrl+shift+t"}
     try:
         raw = _run(["gsettings", "list-recursively", KEYBIND_SCHEMA]).stdout
     except (OSError, subprocess.SubprocessError):
@@ -77,11 +78,66 @@ def terminal_bindings() -> dict[str, str]:
         if len(parts) != 3:
             continue
         action, accel = parts[1], parts[2].strip().strip("'")
-        if action in ("paste", "next-tab"):
+        if action in ("paste", "next-tab", "new-tab"):
             converted = accel_to_xdotool(accel)
             if converted:
                 out[action] = converted
     return out
+
+
+def tab_count(wid: str) -> int:
+    """How many tabs a window has, or -1 if it is not there."""
+    import terminals  # local: only this path needs the accessibility reader
+
+    for window in terminals.layout():
+        if window.wid == wid:
+            return len(window.tabs)
+    return -1
+
+
+def open_tab(wid: str, bindings: dict | None = None,
+             timeout_s: float = 5.0) -> bool:
+    """Open a tab in one specific window.
+
+    `gnome-terminal --tab` cannot be aimed. Measured: with focus confirmed on
+    a chosen window, and with delays of 0, 0.5 and 1.0s after activating it,
+    the tab landed in a different window every single time. The server picks
+    the window itself and ignores which one is in front.
+
+    The window's own new-tab shortcut is the thing that does what it says, so
+    that is what is used. Returns only once the tab is actually visible in
+    that window, because the caller then types into it and must never do so
+    on faith.
+    """
+    bindings = bindings or terminal_bindings()
+    before = tab_count(wid)
+    if before < 0 or not activate(wid):
+        return False
+
+    _send(bindings["new-tab"], wid)
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        if tab_count(wid) > before:
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def type_command(wid: str, text: str) -> bool:
+    """Type a command into the front tab of `wid` and run it.
+
+    Refuses unless that window still holds focus: typing a command line into
+    whatever happens to be in front is how text ends up somewhere it should
+    never have gone.
+    """
+    if _active() != _wid_int(wid):
+        return False
+    try:
+        _run(["xdotool", "type", "--clearmodifiers", "--delay", "12", text])
+        _run(["xdotool", "key", "--clearmodifiers", "Return"])
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return True
 
 
 def _wid_int(wid: str) -> int:

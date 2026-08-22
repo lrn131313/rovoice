@@ -218,3 +218,29 @@ class TestTerminalCommand:
         command = app.terminal_command("/home/lrn", resume_id="abc",
                                        new_window=True)
         assert "--tab" not in command and "abc" in command
+
+
+class TestShellCommand:
+    """What gets typed into a freshly opened tab."""
+
+    def test_changes_into_the_folder_first(self):
+        """A new tab starts in the home directory, not the chosen folder."""
+        assert app.shell_command("/home/lrn/x").startswith("cd /home/lrn/x &&")
+
+    def test_quotes_a_folder_containing_spaces(self):
+        """Real folders here have them: BASE o1 sniper."""
+        made = app.shell_command("/home/lrn/BASE o1 sniper")
+        assert "'/home/lrn/BASE o1 sniper'" in made
+
+    def test_starts_claude(self):
+        assert "claude --dangerously-skip-permissions" in app.shell_command("/x")
+
+    def test_resume_passes_the_session_id(self):
+        assert app.shell_command("/x", resume_id="abc").endswith("-r abc")
+
+    def test_a_new_session_carries_no_resume_flag(self):
+        assert " -r " not in app.shell_command("/x")
+
+    def test_a_hostile_folder_name_cannot_run_a_second_command(self):
+        made = app.shell_command("/tmp/x; rm -rf ~")
+        assert "'/tmp/x; rm -rf ~'" in made
