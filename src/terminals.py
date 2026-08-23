@@ -34,10 +34,18 @@ seconds and picks it up on the next pass.
 
 from __future__ import annotations
 
+import json
+import os
 import subprocess
+import sys
 from dataclasses import dataclass, field
 
 from sessions import strip_glyph
+
+# Set by atspi_scan.py, the only program allowed to touch the bus. Guarding
+# this is worth a line of code: called in-process it does not fail, it
+# silently corrupts the heap, and the app dies minutes later somewhere else.
+IN_SCANNER_PROCESS = False
 
 METHOD_TIMEOUT_MS = 400
 STARTUP_TIMEOUT_MS = 400
@@ -97,7 +105,14 @@ def _find_tab_list(node, atspi, depth: int = 0):
 
 
 def read_terminals() -> list[TerminalWindow]:
-    """Every terminal window with its tab titles. Empty if AT-SPI is absent."""
+    """Every terminal window with its tab titles. Empty if AT-SPI is absent.
+
+    Only atspi_scan.py may call this, and only in its own process. Called
+    from a thread of the application it corrupts the heap — see that module.
+    """
+    if not IN_SCANNER_PROCESS:
+        raise RuntimeError(
+            "read_terminals() must run in the scanner process; use scan()")
     atspi = _load_atspi()
     if atspi is None:
         return []
@@ -204,6 +219,56 @@ def attach_window_ids(terminals: list[TerminalWindow]) -> list[TerminalWindow]:
     return terminals
 
 
+SCANNER = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                       "atspi_scan.py")
+SCAN_TIMEOUT_S = 4.0
+
+
+def parse_scan(text: str) -> list[TerminalWindow]:
+    """Turn the scanner's output back into terminal windows.
+
+    Anything malformed yields nothing rather than raising: the caller keeps
+    the previous layout, which is right far more often than it is wrong.
+    """
+    try:
+        records = json.loads(text)
+    except (json.JSONDecodeError, TypeError):
+        return []
+    if not isinstance(records, list):
+        return []
+
+    out = []
+    for record in records:
+        if not isinstance(record, dict):
+            continue
+        title = record.get("title")
+        if not isinstance(title, str):
+            continue
+        tabs = [t for t in record.get("tabs") or [] if isinstance(t, str)]
+        geometry = record.get("geometry")
+        if isinstance(geometry, list) and len(geometry) == 4:
+            geometry = tuple(geometry)
+        else:
+            geometry = None
+        out.append(TerminalWindow(title=title, tabs=tabs, geometry=geometry))
+    return out
+
+
+def scan() -> list[TerminalWindow]:
+    """Run the accessibility scan in its own process. See atspi_scan.py."""
+    try:
+        done = subprocess.run([sys.executable, SCANNER], capture_output=True,
+                              text=True, timeout=SCAN_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        # Killed rather than waited on. Nothing is left holding our heap.
+        return []
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if done.returncode != 0:
+        return []
+    return parse_scan(done.stdout)
+
+
 def layout() -> list[TerminalWindow]:
     """Terminal windows with tabs and window ids, ready to group sessions by."""
-    return attach_window_ids(read_terminals())
+    return attach_window_ids(scan())
