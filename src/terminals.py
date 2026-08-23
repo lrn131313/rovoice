@@ -14,6 +14,22 @@ Deliberately read-only. gnome-terminal's write-side D-Bus interface
 crashed gnome-terminal-server during development, taking every window and
 every Claude Code session in them down at once — one process owns them all.
 New terminals are launched through the ordinary command line instead.
+
+Finding the terminal among the applications on the bus means asking each one
+its name, and every such question is a blocking D-Bus call to that process.
+Left at the library defaults, one unresponsive application stalls the whole
+scan: measured here at 15.0s against a deliberately frozen tray applet, and
+seen in the wild as a 13.1s scan that left the window ungrouped. The two
+timeouts below bound it. Both are needed — the first question put to a process
+that has stopped answering is charged against the startup timeout, not the
+method one, so lowering only the latter changed nothing:
+
+    set_timeout(400, 15000) -> 15006ms      set_timeout(400, 800) ->  807ms
+    set_timeout(400,   400) ->   447ms      healthy desktop       ->   45ms
+
+The terminal was still found in every one of those runs. A process that really
+is mid-startup can be missed, which costs nothing: the scan repeats every two
+seconds and picks it up on the next pass.
 """
 
 from __future__ import annotations
@@ -22,6 +38,9 @@ import subprocess
 from dataclasses import dataclass, field
 
 from sessions import strip_glyph
+
+METHOD_TIMEOUT_MS = 400
+STARTUP_TIMEOUT_MS = 400
 
 _atspi = None
 
@@ -36,6 +55,10 @@ def _load_atspi():
             from gi.repository import Atspi
 
             Atspi.init()
+            # Well clear of the slowest healthy reply seen here (gnome-shell,
+            # 35ms) while still cutting off a process that has stopped
+            # answering.
+            Atspi.set_timeout(METHOD_TIMEOUT_MS, STARTUP_TIMEOUT_MS)
             _atspi = Atspi
         except (ImportError, ValueError, RuntimeError):
             _atspi = False
