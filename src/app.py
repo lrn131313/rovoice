@@ -20,6 +20,7 @@ import shlex
 import signal
 import subprocess
 import threading
+import time
 from datetime import datetime, timezone
 
 import gi
@@ -46,6 +47,10 @@ ICON_NAME = "rovoice"
 ICON_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                          "..", "share", "rovoice.svg")
 REFRESH_MS = 2000
+# The accessibility read has no timeout of its own and gnome-terminal can sit
+# on it. After this long the scan is abandoned rather than allowed to wedge
+# the list for the rest of the session.
+SCAN_STUCK_S = 8.0
 METER_MS = 60
 DEFAULT_HISTORY_DAYS = 7
 
@@ -480,6 +485,9 @@ class RoVoice(Gtk.Window):
         self.set_status("Loading speech model")
         threading.Thread(target=self._load_model, daemon=True).start()
         self._scanning = False
+        self._scan_started = 0.0
+        self._scan_generation = 0
+        self._layout: list = []
         self.sessions = []
         self._await_session = None
         self._history_cache: dict = {}
@@ -715,28 +723,57 @@ class RoVoice(Gtk.Window):
         if self.busy or self.recorder.recording:
             return True  # never reshuffle mid-utterance
         if self._scanning:
-            return True  # a scan is already out; do not queue another
+            if time.monotonic() - self._scan_started < SCAN_STUCK_S:
+                return True  # a scan is already out; do not queue another
+            # Stuck. Abandon it: its answer, if it ever comes, is ignored.
+            self._scan_generation += 1
         self._scanning = True
-        threading.Thread(target=self._scan_worker, args=(force,),
+        self._scan_started = time.monotonic()
+        threading.Thread(target=self._scan_worker,
+                         args=(force, self._scan_generation),
                          daemon=True).start()
         return True
 
-    def _scan_worker(self, force: bool) -> None:
+    def _scan_worker(self, force: bool, generation: int) -> None:
+        """Read the sessions, show them, then read the terminals.
+
+        Deliberately in that order and in two steps. Sessions come from files
+        under ~/.claude and take about five milliseconds; reading the terminal
+        tabs goes over the accessibility bus, which has no timeout and can sit
+        there indefinitely if gnome-terminal is busy. Doing both before
+        showing anything meant one slow read left the window empty with no
+        way to tell whether there were simply no sessions.
+        """
         try:
             live = sessions.live_sessions(exclude_pid=self.own_pid)
+        except Exception as exc:  # noqa: BLE001 - worker thread; report, keep polling
+            GLib.idle_add(self._scan_failed, str(exc), generation)
+            return
+        # Grouped by whatever the terminals looked like last time, which is
+        # right far more often than it is wrong, and corrected a moment later.
+        GLib.idle_add(self._apply_scan, live, self._layout, force,
+                      generation, False)
+        try:
             layout = terminals.layout()
         except Exception as exc:  # noqa: BLE001 - worker thread; report, keep polling
-            GLib.idle_add(self._scan_failed, str(exc))
+            GLib.idle_add(self._scan_failed, str(exc), generation)
             return
-        GLib.idle_add(self._apply_scan, live, layout, force)
+        self._layout = layout
+        GLib.idle_add(self._apply_scan, live, layout, force, generation, True)
 
-    def _scan_failed(self, message: str) -> bool:
+    def _scan_failed(self, message: str, generation: int) -> bool:
+        if generation != self._scan_generation:
+            return False
         self._scanning = False
         self.set_status(f"Cannot read terminals: {message}", problem=True)
         return False
 
-    def _apply_scan(self, live: list, layout: list, force: bool) -> bool:
-        self._scanning = False
+    def _apply_scan(self, live: list, layout: list, force: bool,
+                    generation: int, final: bool) -> bool:
+        if generation != self._scan_generation:
+            return False  # an abandoned scan answering long after the fact
+        if final:
+            self._scanning = False
         if self.busy or self.recorder.recording:
             return False
         groups = build_groups(live, layout)
