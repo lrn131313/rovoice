@@ -7,20 +7,33 @@ how the last two attempts at this were made.
 
 Launched from the desktop icon, stderr goes nowhere the user can see, so
 anything printed there is lost exactly when it matters most.
+
+Not every death is a Python one. This app was killed once by glibc with
+"malloc(): unaligned fastbin chunk detected" and left nothing behind at all —
+no traceback, no log line, because the process was gone before Python could
+run. faulthandler is armed below so the next such death names the thread and
+the line it was on.
 """
 
 from __future__ import annotations
 
+import faulthandler
 import logging
 import logging.handlers
 import os
 import sys
 
 PATH = os.path.expanduser("~/.local/share/rovoice/rovoice.log")
+CRASH_PATH = os.path.expanduser("~/.local/share/rovoice/crash.log")
 MAX_BYTES = 512 * 1024
 KEEP = 2
 
 log = logging.getLogger("rovoice")
+
+# Held open for the life of the process: faulthandler writes to the raw
+# descriptor from a signal handler, so the file cannot be closed or rotated
+# under it.
+_crash_file = None
 
 
 def setup(level: int = logging.INFO) -> str:
@@ -52,4 +65,26 @@ def setup(level: int = logging.INFO) -> str:
     import threading
     threading.excepthook = on_thread_error
     sys.excepthook = lambda *e: log.error("unhandled error", exc_info=e)
+    arm_crash_handler()
     return PATH
+
+
+def arm_crash_handler(path: str = CRASH_PATH) -> str | None:
+    """Record a stack per thread if the process is killed at the C level.
+
+    Covers SIGSEGV, SIGABRT, SIGBUS, SIGILL and SIGFPE — a heap corruption
+    detected by glibc arrives as SIGABRT. Returns the file written to, or
+    None if it could not be opened, which is not worth failing to start over.
+    """
+    global _crash_file
+    if _crash_file is not None:
+        return path
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        _crash_file = open(path, "a", buffering=1)
+    except OSError as exc:
+        log.warning("no crash handler: cannot open %s: %s", path, exc)
+        return None
+    faulthandler.enable(file=_crash_file, all_threads=True)
+    log.info("crash handler armed, writing to %s", path)
+    return path
