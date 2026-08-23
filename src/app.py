@@ -31,6 +31,7 @@ from gi.repository import Gdk, GLib, Gtk, Pango  # noqa: E402
 
 import audio  # noqa: E402
 import inject  # noqa: E402
+from logs import log, setup as setup_logs  # noqa: E402
 import picker  # noqa: E402
 import sessions  # noqa: E402
 import stt  # noqa: E402
@@ -484,6 +485,8 @@ class RoVoice(Gtk.Window):
 
         self.set_status("Loading speech model")
         threading.Thread(target=self._load_model, daemon=True).start()
+        log.info("window built, own_pid=%s (sessions from this pid are hidden)",
+                 self.own_pid)
         self._scanning = False
         self._scan_started = 0.0
         self._scan_generation = 0
@@ -684,10 +687,15 @@ class RoVoice(Gtk.Window):
     # ---------------------------------------------------------------- model
 
     def _load_model(self) -> None:
+        started = time.monotonic()
+        log.info("speech model: loading")
         try:
             self.transcriber.load()
+            log.info("speech model: ready in %.1fs",
+                     time.monotonic() - started)
             GLib.idle_add(self._model_loaded, None)
         except Exception as exc:  # noqa: BLE001 - shown to the user verbatim
+            log.exception("speech model failed to load")
             GLib.idle_add(self._model_loaded, exc)
 
     def _model_loaded(self, error) -> bool:
@@ -723,9 +731,12 @@ class RoVoice(Gtk.Window):
         if self.busy or self.recorder.recording:
             return True  # never reshuffle mid-utterance
         if self._scanning:
-            if time.monotonic() - self._scan_started < SCAN_STUCK_S:
+            waited = time.monotonic() - self._scan_started
+            if waited < SCAN_STUCK_S:
                 return True  # a scan is already out; do not queue another
             # Stuck. Abandon it: its answer, if it ever comes, is ignored.
+            log.warning("scan %d stuck for %.1fs, abandoning it",
+                        self._scan_generation, waited)
             self._scan_generation += 1
         self._scanning = True
         self._scan_started = time.monotonic()
@@ -744,25 +755,38 @@ class RoVoice(Gtk.Window):
         showing anything meant one slow read left the window empty with no
         way to tell whether there were simply no sessions.
         """
+        started = time.monotonic()
         try:
             live = sessions.live_sessions(exclude_pid=self.own_pid)
         except Exception as exc:  # noqa: BLE001 - worker thread; report, keep polling
+            log.exception("scan %d: reading sessions failed", generation)
             GLib.idle_add(self._scan_failed, str(exc), generation)
             return
+        log.info("scan %d: %d sessions in %.0fms", generation, len(live),
+                 (time.monotonic() - started) * 1000)
         # Grouped by whatever the terminals looked like last time, which is
         # right far more often than it is wrong, and corrected a moment later.
         GLib.idle_add(self._apply_scan, live, self._layout, force,
                       generation, False)
+        started = time.monotonic()
         try:
             layout = terminals.layout()
         except Exception as exc:  # noqa: BLE001 - worker thread; report, keep polling
+            log.exception("scan %d: reading terminals failed", generation)
             GLib.idle_add(self._scan_failed, str(exc), generation)
             return
+        took = (time.monotonic() - started) * 1000
+        if took > 1000:
+            log.warning("scan %d: terminals took %.0fms", generation, took)
+        else:
+            log.info("scan %d: %d terminals in %.0fms", generation,
+                     len(layout), took)
         self._layout = layout
         GLib.idle_add(self._apply_scan, live, layout, force, generation, True)
 
     def _scan_failed(self, message: str, generation: int) -> bool:
         if generation != self._scan_generation:
+            log.info("ignoring failure from abandoned scan %d", generation)
             return False
         self._scanning = False
         self.set_status(f"Cannot read terminals: {message}", problem=True)
@@ -770,7 +794,26 @@ class RoVoice(Gtk.Window):
 
     def _apply_scan(self, live: list, layout: list, force: bool,
                     generation: int, final: bool) -> bool:
+        """Put a scan's result on screen.
+
+        Wrapped, because this runs as a GLib callback: an exception here is
+        printed to a stderr nobody sees when the app is started from its
+        desktop icon, the callback is dropped, and the window is left showing
+        an empty list with no hint that anything went wrong.
+        """
+        try:
+            return self._render(live, layout, force, generation, final)
+        except Exception:  # noqa: BLE001 - logged and surfaced, never swallowed
+            log.exception("rendering the session list failed")
+            self._scanning = False
+            self.set_status("Session list failed — see the log", problem=True)
+            return False
+
+    def _render(self, live: list, layout: list, force: bool,
+                generation: int, final: bool) -> bool:
         if generation != self._scan_generation:
+            log.info("ignoring result from abandoned scan %d (now on %d)",
+                     generation, self._scan_generation)
             return False  # an abandoned scan answering long after the fact
         if final:
             self._scanning = False
@@ -822,6 +865,9 @@ class RoVoice(Gtk.Window):
                     target_row = row
 
         self.listbox.show_all()
+        log.info("rendered %d session%s in %d group%s (final=%s)",
+                 len(live), "" if len(live) == 1 else "s",
+                 len(groups), "" if len(groups) == 1 else "s", final)
         if target_row is not None:
             self.listbox.select_row(target_row)
         elif not live:
@@ -1251,6 +1297,9 @@ class RoVoice(Gtk.Window):
 
 
 def main() -> None:
+    path = setup_logs()
+    log.info("=" * 30 + " rovoice starting " + "=" * 30)
+    log.info("log file: %s", path)
     # WM_CLASS is what the dock matches against StartupWMClass in the .desktop
     # file. Left alone it becomes "app.py" and GNOME shows a generic icon.
     GLib.set_prgname(ICON_NAME)
