@@ -65,8 +65,45 @@ def setup(level: int = logging.INFO) -> str:
     import threading
     threading.excepthook = on_thread_error
     sys.excepthook = lambda *e: log.error("unhandled error", exc_info=e)
+    catch_gtk_warnings()
     arm_crash_handler()
     return PATH
+
+
+# GTK and GLib report broken state through g_warning, which PyGObject turns
+# into a Python warning. The default printer says which line of Gtk.py the
+# main loop was on — never which line of ours put the object in that state.
+# One such warning, "g_object_unref: assertion \'G_IS_OBJECT (object)\' failed",
+# was recorded 2441 times in a single run and told us nothing about where it
+# came from.
+#
+# The warning filters are deliberately left alone. Turning them all on does
+# surface more — it revealed that sessions.py reads through json.load(open(...))
+# — but that one proved cosmetic (the descriptor count held at 52 over a
+# minute, so CPython closes them straight away), and the noise buried the
+# warnings that matter.
+WARNING_STACKS = 12
+_warned = [0]
+
+
+def catch_gtk_warnings() -> None:
+    """Log a stack for the first few GTK warnings, then just count them."""
+    import traceback
+    import warnings
+
+    def show(message, category, filename, lineno, file=None, line=None):
+        _warned[0] += 1
+        text = f"{category.__name__}: {message}"
+        if _warned[0] > WARNING_STACKS:
+            log.warning("gtk warning #%d (stacks suppressed): %s",
+                        _warned[0], text)
+            return
+        # Drop the warnings machinery itself off the top of the stack.
+        stack = "".join(traceback.format_stack()[:-1])
+        log.warning("gtk warning #%d: %s\nwhere it came from:\n%s",
+                    _warned[0], text, stack.rstrip())
+
+    warnings.showwarning = show
 
 
 def arm_crash_handler(path: str = CRASH_PATH) -> str | None:
