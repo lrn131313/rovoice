@@ -534,6 +534,20 @@ class RoVoice(Gtk.Window):
             toggle.pack_start(button, False, False, 0)
         bar.pack_start(toggle, False, False, 0)
 
+        # Always present. The per-terminal "+" needs the terminal's tab list
+        # from the accessibility bus, and gnome-terminal is kept off that bus
+        # (the no-a11y-keysnooper drop-in stops a key-snooper crash), so those
+        # headings never appear. This one opens a new window instead.
+        new_chat = Gtk.Button()
+        new_chat.set_image(Gtk.Image.new_from_icon_name(
+            "list-add-symbolic", Gtk.IconSize.SMALL_TOOLBAR))
+        new_chat.get_style_context().add_class("syncbtn")
+        new_chat.set_valign(Gtk.Align.CENTER)
+        new_chat.set_relief(Gtk.ReliefStyle.NONE)
+        new_chat.set_tooltip_text("Start or resume a Claude Code conversation")
+        new_chat.connect("clicked", self.on_add_tab, None)
+        bar.pack_start(new_chat, False, False, 0)
+
         sync = Gtk.Button()
         sync.set_image(Gtk.Image.new_from_icon_name(
             "view-refresh-symbolic", Gtk.IconSize.SMALL_TOOLBAR))
@@ -979,7 +993,7 @@ class RoVoice(Gtk.Window):
 
     # ------------------------------------------------------------ new tab
 
-    def on_add_tab(self, _button, wid: str) -> None:
+    def on_add_tab(self, _button, wid: str | None) -> None:
         """Resume an earlier conversation here, or start a new one."""
         dialog = picker.ConversationPicker(
             self, {s.session_id for s in self.sessions}, self._history_cache,
