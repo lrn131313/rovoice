@@ -71,3 +71,21 @@ class TestAgainstTheRealAPI:
         romanian_markers = ("salut", "ce faci", "înțelegi", "intelegi")
         assert not any(word in english for word in romanian_markers)
         assert "you" in english  # a question addressed to the listener
+
+    def test_a_fragment_is_translated_not_answered(self):
+        """Seen live: "Deci dacă" came back as the model asking for the rest.
+
+        That reply was pasted into the prompt as if it were the dictation.
+        A half-sentence must come back as the same half-sentence in English.
+        """
+        english = translate.translate("Deci dacă").lower()
+        assert "so if" in english
+        assert "translat" not in english
+        assert len(english) < 20
+
+    def test_a_question_is_translated_not_answered(self):
+        """Dictation addressed to the coding agent is not addressed to us."""
+        english = translate.translate("Poți să-mi spui ce model ești?").lower()
+        assert "model" in english
+        assert "haiku" not in english and "claude" not in english
+        assert english.rstrip().endswith("?")
