@@ -27,6 +27,7 @@ from __future__ import annotations
 import glob
 import json
 import os
+import re
 import time
 from dataclasses import dataclass, field
 
@@ -129,8 +130,22 @@ def _cwd_from_head(path: str) -> str | None:
     return None
 
 
+def encoded(folder: str) -> str:
+    """The name Claude Code gives a working directory under ~/.claude/projects: every character but
+    [a-zA-Z0-9] becomes '-'."""
+    return re.sub(r"[^a-zA-Z0-9]", "-", folder)
+
+
 def _load(path: str) -> Conversation | None:
     title, prompt, cwd = _read(path)
+    stored_in = os.path.basename(os.path.dirname(path))
+    if cwd is not None and encoded(cwd) != stored_in:
+        # The conversation moved to another folder after it started (30 of 522 transcripts measured
+        # 2026-10-14), so the tail holds the new folder. claude --resume finds a conversation only from
+        # the folder it is stored under, which is the one it started in: the transcript's first cwd.
+        first = _cwd_from_head(path)
+        if first is not None and encoded(first) == stored_in:
+            cwd = first
     if not cwd or not os.path.isdir(cwd):
         # claude -r has to run in the original folder. If it is gone, so is
         # any way to resume, so the conversation is not worth offering.

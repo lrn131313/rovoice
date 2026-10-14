@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="ro">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Conversații</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="app.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="bar">
+    <h1>Conversații</h1>
+    <input id="q" type="search" placeholder="Caută după titlu sau dosar" autocomplete="off" spellcheck="false" autofocus>
+    <div class="tabs" role="tablist">
+      <button type="button" role="tab" data-view="recent" aria-selected="true">Recente</button>
+      <button type="button" role="tab" data-view="folders" aria-selected="false">Dosare</button>
+    </div>
+    <button type="button" id="reload" class="quiet">Reîncarcă</button>
+  </header>
+
+  <main>
+    <section id="recent" class="view" aria-label="Conversații recente"></section>
+    <section id="folders" class="view split" aria-label="Dosare" hidden>
+      <nav id="folder-list" aria-label="Dosarele cu conversații"></nav>
+      <div class="pane">
+        <div class="pane-head">
+          <div>
+            <h2 id="folder-name">Alege un dosar</h2>
+            <p id="folder-path" class="path"></p>
+          </div>
+          <button type="button" id="new-here" disabled>Conversație nouă aici</button>
+        </div>
+        <div id="folder-convs" class="rows"></div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="bar foot">
+    <button type="button" id="other-folder" class="quiet">Conversație nouă în alt dosar…</button>
+    <span id="status" role="status" aria-live="polite"></span>
+  </footer>
+</body>
+</html>

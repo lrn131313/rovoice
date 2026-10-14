@@ -1,0 +1,8 @@
+{
+  "title": "Conversații",
+  "argv": ["/opt/homebrew/bin/python3.12", "/Users/lrn/Proiecte/Unelte-AI/RoVoice/src/server.py"],
+  "cwd": "/Users/lrn/Proiecte/Unelte-AI/RoVoice",
+  "log": "~/.local/state/conversatii/app.log",
+  "width": 980,
+  "height": 760
+}

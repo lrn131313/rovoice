@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2b3245"/>
+      <stop offset="1" stop-color="#171b26"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="28" fill="url(#bg)"/>
+  <!-- back bubble -->
+  <path d="M46 30h46a12 12 0 0 1 12 12v24a12 12 0 0 1-12 12h-4v12l-14-12H46a12 12 0 0 1-12-12V42a12 12 0 0 1 12-12z" fill="#6d8cff"/>
+  <!-- front bubble with three lines: a list of conversations -->
+  <path d="M30 52h46a10 10 0 0 1 10 10v24a10 10 0 0 1-10 10H52l-14 12V96h-8a10 10 0 0 1-10-10V62a10 10 0 0 1 10-10z" fill="#ffffff"/>
+  <rect x="32" y="64" width="40" height="5" rx="2.5" fill="#2b3245"/>
+  <rect x="32" y="74" width="30" height="5" rx="2.5" fill="#2b3245"/>
+  <rect x="32" y="84" width="36" height="5" rx="2.5" fill="#2b3245"/>
+</svg>

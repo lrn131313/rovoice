@@ -82,6 +82,47 @@ class TestReading:
         assert history.conversations(root=str(tmp_path / "nothing")) == []
 
 
+class TestFolderAfterAMove:
+    """claude --resume must run in the folder a conversation is stored under, i.e. where it started."""
+
+    @staticmethod
+    def write(root, stored_under, cwds, session_id="moved"):
+        directory = os.path.join(root, stored_under)
+        os.makedirs(directory, exist_ok=True)
+        path = os.path.join(directory, f"{session_id}.jsonl")
+        with open(path, "w") as fh:
+            for cwd in cwds:
+                fh.write(json.dumps({"type": "user", "cwd": cwd, "sessionId": session_id}) + "\n")
+            fh.write(json.dumps({"type": "summary", "aiTitle": "Moved"}) + "\n")
+        return path
+
+    def test_the_starting_folder_wins_over_a_later_one(self, tmp_path):
+        start, later = tmp_path / "start", tmp_path / "later"
+        start.mkdir(); later.mkdir()
+        root = str(tmp_path / "projects")
+        self.write(root, history.encoded(str(start)), [str(start), str(later)])
+        assert [c.cwd for c in history.conversations(root=root)] == [str(start)]
+
+    def test_a_conversation_that_never_moved_keeps_its_folder(self, tmp_path):
+        start = tmp_path / "start"
+        start.mkdir()
+        root = str(tmp_path / "projects")
+        self.write(root, history.encoded(str(start)), [str(start)])
+        assert [c.cwd for c in history.conversations(root=root)] == [str(start)]
+
+    def test_when_neither_folder_matches_the_last_one_is_kept(self, tmp_path):
+        """Folders imported from another machine: no way to tell, so the old answer stands."""
+        a, b = tmp_path / "a", tmp_path / "b"
+        a.mkdir(); b.mkdir()
+        root = str(tmp_path / "projects")
+        self.write(root, "-somewhere-else", [str(a), str(b)])
+        assert [c.cwd for c in history.conversations(root=root)] == [str(b)]
+
+    def test_encoding_matches_claude_code(self):
+        assert history.encoded("/Users/lrn/Proiecte/COINBASE FUNDING/funding-app") == \
+            "-Users-lrn-Proiecte-COINBASE-FUNDING-funding-app"
+
+
 class TestOrdering:
     def test_newest_first(self, tmp_path):
         root = str(tmp_path / "projects")

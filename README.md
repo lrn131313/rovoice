@@ -1,119 +1,66 @@
-# rovoice
+# Conversații (formerly RoVoice)
 
-Hold Space, speak Romanian, get English in a Claude Code prompt.
+Find a past Claude Code conversation and open it again — or start a new one in a folder — with a click.
+A small macOS app: **Conversații** in Launchpad/Spotlight.
 
-Claude Code's built-in dictation supports twenty languages and Romanian is not
-one of them, so Romanian speech is force-decoded as English and comes out as
-noise. Its single Language setting also controls the reply language, so even if
-Romanian were added, choosing it would make Claude answer in Romanian.
+Until 2026-10-14 this was RoVoice (hold Space, speak Romanian, get English in a Claude Code prompt) on
+the Linux PC. On the move to the Mac the speech part was removed at the owner's request; only the
+conversation picker stayed, because it is the quickest way to find a session. The speech code is in
+the git history (last version: the commit before "Conversation picker only").
 
 ## Use
 
-Launch from the desktop shortcut, or run `bin/rovoice`.
-
-1. Click the app window, pick a session from the list
-2. Hold **Space**, speak Romanian, release
-3. English lands in that session's prompt, **unsent**
-4. Press **Enter** there to send
-
-Sessions are grouped by the terminal window holding them. That grouping is
-learned as tabs become visible; **Find tabs** completes it immediately by
-cycling through each terminal's tabs and returning to where it started.
-
-Space is captured only while the app window is focused. Nothing is grabbed
-system-wide, so Space works normally everywhere else — including Claude Code's
-own English dictation.
+- **Recente**: every conversation, grouped by folder, newest folder first; the first six of each,
+  **Arată toate** for the rest; **Nouă aici** starts a new conversation in that folder.
+- **Dosare**: the folders that have conversations, alphabetically; click one to see its
+  conversations; **Conversație nouă aici**.
+- **Conversație nouă în alt dosar…**: the macOS folder chooser, then a new conversation there.
+- The search box filters both views by title and by folder.
+- A click opens Terminal in a new window, in the conversation's folder, running
+  `claude --resume <id>` (or `claude` for a new one) through `zsh -i`, so `~/.zshrc` and its
+  `claude` alias apply. After Claude exits the window stays at a prompt in that folder.
+- A conversation that is running right now is shown as **rulează** and cannot be opened a second
+  time: two processes would write the same transcript.
 
 ## How it works
 
 ```
-hold Space ─► arecord ─► whisper large-v3 ─► Haiku 4.5 ─► xclip + tab switch
-              16k mono   local, GPU          OAuth        paste into prompt
-                0.46s        1.12s                            ~1.5s total
+Conversații.app (macos/WebShell: WKWebView) ──pipe──► src/server.py (127.0.0.1, random port)
+                                                        ├─ history.py: ~/.claude/projects/*/*.jsonl (tail only)
+                                                        ├─ live.py:    ~/.claude/sessions/<pid>.json, pid alive
+                                                        └─ open -a Terminal <private one-shot .command file>
 ```
 
-Transcription and translation are separate stages because Whisper's own
-translation is wrong in the way that matters here. On real dictation it
-rendered `dă merge în main` as **"go to main"** — reading the English git verb
-*merge* as the Romanian verb *a merge* (to go). That is a different
-instruction, and nothing downstream could detect the substitution. Whisper's
-Romanian *transcription* is near-perfect; only its translation head is weak.
+- The server prints its URL (token in the fragment) on stdout; the window reads it through a pipe,
+  so the token is never on a command line. Every API call carries it in `X-Token`, and the `Host`
+  header must be the server's own `127.0.0.1:<port>`.
+- A conversation is opened only by its id, which must be a UUID listed by the last scan; its folder
+  comes from the transcript, not from the page. The `.command` file is 0700 in `$TMPDIR` and deletes
+  itself when Terminal runs it.
+- Titles: the transcript's `aiTitle`, else the last prompt, else "Untitled conversation".
+  Conversations whose folder no longer exists are not listed (`claude --resume` must run there).
+- Page errors and server errors go to `~/.local/state/conversatii/app.log`.
 
-The translation call uses the Claude Code subscription token from
-`~/.claude/.credentials.json`, re-read per call so refreshes are picked up.
-This is not an officially supported use of that token. If it stops working,
-swap the Authorization header in `translate.py` for an API key — nothing else
-changes.
-
-## Requirements
-
-Already present on this machine; listed for a rebuild.
-
-- X11 (not Wayland), GNOME Terminal
-- `xdotool`, `wmctrl`, `xclip`, `arecord`, PyGObject with GTK 3
-- NVIDIA GPU, ~5 GB free VRAM with the model resident
-- A logged-in Claude Code with a valid token
-
-Create the venv with `--system-site-packages` — PyGObject is installed
-system-wide and is not reliably pip-installable.
+## Build (macOS)
 
 ```
-uv venv --python 3.12 --system-site-packages .venv
-uv pip install faster-whisper nvidia-cublas-cu12 "nvidia-cudnn-cu12>=9,<10" pytest
+macos/build-app.sh          # swiftc + ~/bin/mac-app-bundle -> ~/Applications/Conversații.app
 ```
 
-## Configuration
-
-`~/.config/rovoice/config.json`
-
-| Key | Default | Meaning |
-|---|---|---|
-| `history_days` | `7` | Days to keep transcripts. `0` disables the log entirely. |
-
-Transcripts go to `~/.local/share/rovoice/history.jsonl`, one line per
-utterance with both languages, pruned on every write. Roughly 275 bytes each.
-The log exists because it turns a silent failure into an immediate answer — a
-paste that landed nowhere was diagnosed from it in seconds.
-
-State lives in `~/.local/state/rovoice/`. Window ids change across reboots, so
-the grouping resets after a restart until tabs are seen again or **Find tabs**
-is pressed.
-
-## Things that cost time, recorded so they are not rediscovered
-
-**Terminal shortcuts are user-configurable.** This machine uses `Ctrl+V` to
-paste and `Ctrl+T` for a new tab, not the GNOME defaults. Hardcoded default
-shortcuts do nothing at all, silently, and look exactly like "GNOME Terminal
-ignores synthetic keys". Bindings are read from gsettings at runtime.
-
-**Claude Code prefixes terminal titles with a status glyph** that changes as
-the session works. Comparing raw titles means the correct tab is cycled past
-unrecognised and nothing is ever pasted. Normalise before comparing.
-
-**A tab's title is the session name when the user set one, and the aiTitle
-only when the name was auto-derived** (`nameSource: "derived"`). Always
-preferring aiTitle makes the app's list impossible to match against the tab
-bar.
-
-**VTE ignores synthetic events sent to unfocused windows**, so `xdotool
---window` does nothing. The target must genuinely hold focus, which makes
-verifying focus a safety requirement — an unverified keystroke goes to
-whichever window is in front.
-
-**`LD_LIBRARY_PATH` set from inside Python is ignored**; glibc resolves it at
-process start. The CUDA libraries are `dlopen`'d with `RTLD_GLOBAL` instead,
-which also removes any need for a launcher wrapper. Without them CTranslate2
-fails at *inference*, not at load, which reads as a GPU incompatibility.
-
-**`pgrep -f` matches the shell running it** when the pattern appears in its own
-command line. Match on the resolved executable instead.
+Needs Homebrew's `python3.12` (stdlib only) and the Xcode command line tools (`swiftc`).
 
 ## Tests
 
 ```
+uv venv --python /opt/homebrew/bin/python3.12 .venv
+uv pip install --python .venv/bin/python --require-hashes -r requirements-dev.txt
 .venv/bin/python -m pytest tests/ -q
 ```
 
-Tests needing a valid Claude token skip themselves. The suite pins both bugs
-that produced silent failures: the status-glyph title mismatch, and preferring
-aiTitle over a user-set session name.
+## Things that cost time, recorded so they are not rediscovered
+
+**The encoded project folder name is not a way back to the folder** (`/a/b-c` and `/a/b/c` encode
+the same); the real path is read from a `cwd` field inside the transcript (history.py).
+
+**Homebrew's Python on macOS 27 hangs in `socket.getfqdn("127.0.0.1")`**, which
+`http.server.HTTPServer.server_bind` calls; the server binds without it.
