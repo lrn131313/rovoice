@@ -165,7 +165,7 @@ class TestRelativeTime:
 
 
 class TestSearch:
-    def _conv(self, title, cwd="/home/lrn/Projects/robin"):
+    def _conv(self, title, cwd="/Users/lrn/Projects/robin"):
         return history.Conversation(session_id="s", cwd=cwd, title=title,
                                     modified=0.0)
 

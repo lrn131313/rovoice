@@ -7,7 +7,7 @@ import sessions  # noqa: E402
 from sessions import Session, Window  # noqa: E402
 
 
-def make(name="MAIN", cwd="/home/lrn/Projects/CRM/dealership-companion", ai=None):
+def make(name="MAIN", cwd="/Users/lrn/Proiecte/PRIMKRON/CRM/dealership-companion", ai=None):
     return Session(pid=1, session_id="s", name=name, cwd=cwd, status="busy", ai_title=ai)
 
 
@@ -31,10 +31,10 @@ class TestProjectLabel:
         assert make().project == "dealership-companion"
 
     def test_home_renders_as_tilde(self):
-        assert make(cwd="/home/lrn").project == "~"
+        assert make(cwd="/Users/lrn").project == "~"
 
     def test_trailing_slash_is_ignored(self):
-        assert make(cwd="/home/lrn/Projects/CRM/").project == "CRM"
+        assert make(cwd="/Users/lrn/Proiecte/PRIMKRON/CRM/").project == "CRM"
 
 
 class TestFindWindow:
@@ -194,7 +194,7 @@ class TestPlaceholderTitle:
 
     def _s(self, name="lrn-37", ai=None, source="derived"):
         return sessions.Session(pid=1, session_id="s1", name=name,
-                                cwd="/home/lrn", status="idle",
+                                cwd="/Users/lrn", status="idle",
                                 ai_title=ai, name_source=source)
 
     def test_untitled_session_answers_to_the_placeholder(self):

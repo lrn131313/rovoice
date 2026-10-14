@@ -2,7 +2,7 @@
 
 **Date:** 2026-08-21
 **Status:** Design approved, pending implementation
-**Location:** `~/Projects/Infrastructure/speech-to-text-ro-en/`
+**Location:** `~/Proiecte/Unelte-AI/RoVoice/`
 
 ## Problem
 

@@ -26,7 +26,7 @@ import history  # noqa: E402
 import picker  # noqa: E402
 
 
-def conversation(session_id="abc", title="Old work", cwd="/home/lrn"):
+def conversation(session_id="abc", title="Old work", cwd="/Users/lrn"):
     return history.Conversation(session_id=session_id, cwd=cwd, title=title,
                                 modified=0.0)
 
@@ -114,7 +114,7 @@ class TestSelectionThenResume:
         listbox = dialog.all_list
         listbox.select_row(rows_of(listbox)[0])
         dialog._on_response(dialog, Gtk.ResponseType.OK)
-        assert dialog.result == (picker.RESUME, "/home/lrn", "abc", "0x1")
+        assert dialog.result == (picker.RESUME, "/Users/lrn", "abc", "0x1")
 
     def test_the_chosen_window_travels_with_the_answer(self, dialog):
         dialog.targets.set_active_id(picker.NEW_WINDOW)

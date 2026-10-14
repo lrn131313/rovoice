@@ -8,7 +8,7 @@ from sessions import Session  # noqa: E402
 from terminals import TerminalWindow  # noqa: E402
 
 
-def sess(pid, name, ai=None, source="derived", cwd="/home/lrn"):
+def sess(pid, name, ai=None, source="derived", cwd="/Users/lrn"):
     return Session(pid=pid, session_id=f"s{pid}", name=name, cwd=cwd,
                    status="idle", ai_title=ai, name_source=source)
 
@@ -142,49 +142,49 @@ class TestNewlyArrived:
     """After +, the session just started is the one to talk to."""
 
     def test_finds_the_session_started_in_that_folder(self):
-        live = [sess(2, "new", cwd="/home/lrn/Desktop"),
-                sess(1, "old", cwd="/home/lrn")]
-        assert app.newly_arrived(live, "/home/lrn/Desktop", {1}).pid == 2
+        live = [sess(2, "new", cwd="/Users/lrn/Desktop"),
+                sess(1, "old", cwd="/Users/lrn")]
+        assert app.newly_arrived(live, "/Users/lrn/Desktop", {1}).pid == 2
 
     def test_ignores_a_session_that_was_already_there(self):
         """Pressing + on a folder that already has a session must not grab it."""
-        live = [sess(1, "old", cwd="/home/lrn/Desktop")]
-        assert app.newly_arrived(live, "/home/lrn/Desktop", {1}) is None
+        live = [sess(1, "old", cwd="/Users/lrn/Desktop")]
+        assert app.newly_arrived(live, "/Users/lrn/Desktop", {1}) is None
 
     def test_ignores_a_new_session_in_a_different_folder(self):
-        live = [sess(2, "elsewhere", cwd="/home/lrn/Projects")]
-        assert app.newly_arrived(live, "/home/lrn/Desktop", {1}) is None
+        live = [sess(2, "elsewhere", cwd="/Users/lrn/Projects")]
+        assert app.newly_arrived(live, "/Users/lrn/Desktop", {1}) is None
 
     def test_none_until_the_session_registers(self):
-        assert app.newly_arrived([], "/home/lrn/Desktop", {1}) is None
+        assert app.newly_arrived([], "/Users/lrn/Desktop", {1}) is None
 
     def test_second_press_on_the_same_folder_picks_the_second_session(self):
-        live = [sess(3, "second", cwd="/home/lrn/Desktop"),
-                sess(2, "first", cwd="/home/lrn/Desktop")]
-        assert app.newly_arrived(live, "/home/lrn/Desktop", {1, 2}).pid == 3
+        live = [sess(3, "second", cwd="/Users/lrn/Desktop"),
+                sess(2, "first", cwd="/Users/lrn/Desktop")]
+        assert app.newly_arrived(live, "/Users/lrn/Desktop", {1, 2}).pid == 3
 
 
 class TestResumedSessionIsIdentifiedById:
     """A resumed conversation keeps its session id — verified on a real resume."""
 
-    def _s(self, pid, sid, cwd="/home/lrn"):
+    def _s(self, pid, sid, cwd="/Users/lrn"):
         return Session(pid=pid, session_id=sid, name=f"n{pid}", cwd=cwd,
                        status="idle", ai_title=None, name_source="derived")
 
     def test_matches_the_resumed_conversation_exactly(self):
         live = [self._s(3, "wanted"), self._s(2, "other")]
-        assert app.newly_arrived(live, "/home/lrn", {1},
+        assert app.newly_arrived(live, "/Users/lrn", {1},
                                  session_id="wanted").pid == 3
 
     def test_ignores_an_unrelated_new_session_in_the_same_folder(self):
         """Starting something else meanwhile must not steal the selection."""
         live = [self._s(2, "unrelated")]
-        assert app.newly_arrived(live, "/home/lrn", {1},
+        assert app.newly_arrived(live, "/Users/lrn", {1},
                                  session_id="wanted") is None
 
     def test_a_session_already_running_is_not_reclaimed(self):
         live = [self._s(1, "wanted")]
-        assert app.newly_arrived(live, "/home/lrn", {1},
+        assert app.newly_arrived(live, "/Users/lrn", {1},
                                  session_id="wanted") is None
 
 
@@ -192,30 +192,30 @@ class TestTerminalCommand:
     """How a session is launched, including into a window of its own."""
 
     def test_attaches_as_a_tab_by_default(self):
-        assert "--tab" in app.terminal_command("/home/lrn")
+        assert "--tab" in app.terminal_command("/Users/lrn")
 
     def test_a_window_of_its_own_leaves_out_the_tab_flag(self):
         """--tab attaches to whichever window is in front."""
-        assert "--tab" not in app.terminal_command("/home/lrn", new_window=True)
+        assert "--tab" not in app.terminal_command("/Users/lrn", new_window=True)
 
     def test_carries_the_folder(self):
-        assert ("--working-directory=/home/lrn"
-                in app.terminal_command("/home/lrn"))
+        assert ("--working-directory=/Users/lrn"
+                in app.terminal_command("/Users/lrn"))
 
     def test_resume_passes_the_session_id_to_claude(self):
-        command = app.terminal_command("/home/lrn", resume_id="abc")
+        command = app.terminal_command("/Users/lrn", resume_id="abc")
         assert command[command.index("-r") + 1] == "abc"
 
     def test_resume_flags_come_after_the_separator(self):
         """Everything past -- belongs to claude, not to the terminal."""
-        command = app.terminal_command("/home/lrn", resume_id="abc")
+        command = app.terminal_command("/Users/lrn", resume_id="abc")
         assert command.index("--") < command.index("-r")
 
     def test_a_new_session_carries_no_resume_flag(self):
-        assert "-r" not in app.terminal_command("/home/lrn")
+        assert "-r" not in app.terminal_command("/Users/lrn")
 
     def test_a_new_window_can_also_resume(self):
-        command = app.terminal_command("/home/lrn", resume_id="abc",
+        command = app.terminal_command("/Users/lrn", resume_id="abc",
                                        new_window=True)
         assert "--tab" not in command and "abc" in command
 
@@ -225,12 +225,12 @@ class TestShellCommand:
 
     def test_changes_into_the_folder_first(self):
         """A new tab starts in the home directory, not the chosen folder."""
-        assert app.shell_command("/home/lrn/x").startswith("cd /home/lrn/x &&")
+        assert app.shell_command("/Users/lrn/x").startswith("cd /Users/lrn/x &&")
 
     def test_quotes_a_folder_containing_spaces(self):
         """Real folders here have them: BASE o1 sniper."""
-        made = app.shell_command("/home/lrn/BASE o1 sniper")
-        assert "'/home/lrn/BASE o1 sniper'" in made
+        made = app.shell_command("/Users/lrn/BASE o1 sniper")
+        assert "'/Users/lrn/BASE o1 sniper'" in made
 
     def test_starts_claude(self):
         assert "claude --dangerously-skip-permissions" in app.shell_command("/x")
